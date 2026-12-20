@@ -1,0 +1,676 @@
+/**
+ * KPSXPLR — Keystone Public Safety XPLR
+ * Cloudflare Worker: multi-county CAD relay + PEMA daily report + geocode
+ *
+ * Routes:
+ *   /health
+ *   /county/:id          → normalized active incidents for one county
+ *   /counties            → list of supported live counties + status
+ *   /pema                → latest parsed PEMA significant events (JSON)
+ *   /pema/raw            → latest PEMA daily ops PDF (proxy)
+ *   /geocode?q=          → Photon OSM geocode (PA bias)
+ *   /montco/*            → Montco-specific relays (rss, oos, incidents, units, cadmap)
+ *   /overlay/power       → PA county power outage layer (PEMA-derived public FS)
+ */
+
+const MONTCO = {
+  rss: 'https://webapp07.montcopa.org/eoc/cadinfo/livecadrss.asp',
+  oos: 'https://webapp07.montcopa.org/eoc/cadinfo/livecad-unitsoos.asp',
+  incidents: 'https://webapp07.montcopa.org/eoc/cadinfo/livecad-incidents.asp',
+  units: 'https://webapp07.montcopa.org/eoc/cadinfo/livecad-incidents.asp',
+  cadmap:
+    'https://gis.montcopa.org/arcgis/rest/services/Hosted/Montgomery_County_Active_CAD_Incidents_View/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson'
+};
+
+const COUNTY_FEEDS = {
+  montgomery: {
+    id: 'montgomery',
+    name: 'Montgomery County',
+    type: 'arcgis+html',
+    hasGeometry: true,
+    cadmap: MONTCO.cadmap,
+    list: MONTCO.incidents
+  },
+  chester: {
+    id: 'chester',
+    name: 'Chester County',
+    type: 'html',
+    hasGeometry: false,
+    list: 'https://webcad.chesco.org/WebCad/webcad.asp'
+  },
+  york: {
+    id: 'york',
+    name: 'York County',
+    type: 'html',
+    hasGeometry: false,
+    list: 'https://ycdes.org/webcad/default.aspx'
+  }
+  // Additional counties (Bucks, Lancaster, Cumberland, Dauphin, etc.)
+  // will be added as public endpoints are confirmed and parsers written.
+};
+
+const CACHE_SECONDS = {
+  county: 90,
+  pema: 1800,
+  geocode: 86400,
+  montco: 60
+};
+
+const PEMA_DAILY_INDEX =
+  'https://www.pa.gov/agencies/pema/resources/daily-operations-reports';
+
+// Approximate county centroids for jump-to (lon, lat)
+const COUNTY_CENTROIDS = {
+  adams: [-77.29, 39.87],
+  allegheny: [-79.98, 40.44],
+  armstrong: [-79.46, 40.81],
+  beaver: [-80.35, 40.68],
+  bedford: [-78.49, 40.01],
+  berks: [-75.93, 40.42],
+  blair: [-78.35, 40.48],
+  bradford: [-76.51, 41.79],
+  bucks: [-75.13, 40.34],
+  butler: [-79.91, 40.91],
+  cambria: [-78.71, 40.49],
+  cameron: [-78.20, 41.44],
+  carbon: [-75.71, 40.92],
+  centre: [-77.82, 40.91],
+  chester: [-75.75, 39.97],
+  clarion: [-79.42, 41.19],
+  clearfield: [-78.47, 41.00],
+  clinton: [-77.64, 41.23],
+  columbia: [-76.40, 41.05],
+  crawford: [-80.11, 41.68],
+  cumberland: [-77.26, 40.16],
+  dauphin: [-76.78, 40.41],
+  delaware: [-75.40, 39.92],
+  elk: [-78.65, 41.42],
+  erie: [-80.10, 42.00],
+  fayette: [-79.65, 39.92],
+  forest: [-79.24, 41.51],
+  franklin: [-77.72, 39.93],
+  fulton: [-78.11, 39.92],
+  greene: [-80.22, 39.86],
+  huntingdon: [-77.98, 40.42],
+  indiana: [-79.09, 40.65],
+  jefferson: [-78.97, 41.13],
+  juniata: [-77.40, 40.53],
+  lackawanna: [-75.63, 41.44],
+  lancaster: [-76.25, 40.04],
+  lawrence: [-80.31, 40.99],
+  lebanon: [-76.42, 40.37],
+  lehigh: [-75.59, 40.61],
+  luzerne: [-75.99, 41.18],
+  lycoming: [-77.03, 41.34],
+  mckean: [-78.57, 41.81],
+  mercer: [-80.25, 41.30],
+  mifflin: [-77.62, 40.61],
+  monroe: [-75.34, 41.06],
+  montgomery: [-75.37, 40.21],
+  montour: [-76.66, 41.03],
+  northampton: [-75.31, 40.75],
+  northumberland: [-76.71, 40.85],
+  perry: [-77.27, 40.40],
+  philadelphia: [-75.13, 39.98],
+  pike: [-75.00, 41.33],
+  potter: [-77.90, 41.75],
+  schuylkill: [-76.22, 40.70],
+  snyder: [-77.07, 40.77],
+  somerset: [-79.03, 39.97],
+  sullivan: [-76.51, 41.45],
+  susquehanna: [-75.80, 41.82],
+  tioga: [-77.25, 41.77],
+  union: [-77.06, 40.96],
+  venango: [-79.76, 41.40],
+  warren: [-79.27, 41.82],
+  washington: [-80.25, 40.19],
+  wayne: [-75.30, 41.65],
+  westmoreland: [-79.47, 40.31],
+  wyoming: [-76.02, 41.52],
+  york: [-76.72, 39.92]
+};
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/^\/+|\/+$/g, '');
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { headers: corsHeaders(env) });
+    }
+
+    if (path === '' || path === 'health') {
+      return json(
+        {
+          ok: true,
+          name: 'KPSXPLR Worker',
+          routes: [
+            '/health',
+            '/counties',
+            '/county/:id',
+            '/pema',
+            '/pema/raw',
+            '/geocode?q=',
+            '/montco/rss',
+            '/montco/oos',
+            '/montco/incidents',
+            '/montco/units',
+            '/montco/cadmap',
+            '/overlay/power'
+          ],
+          liveCounties: Object.keys(COUNTY_FEEDS)
+        },
+        200,
+        env
+      );
+    }
+
+    if (path === 'counties') {
+      const list = Object.values(COUNTY_FEEDS).map((c) => ({
+        id: c.id,
+        name: c.name,
+        hasGeometry: c.hasGeometry,
+        type: c.type,
+        centroid: COUNTY_CENTROIDS[c.id] || null
+      }));
+      return json({ counties: list, centroids: COUNTY_CENTROIDS }, 200, env);
+    }
+
+    if (path.startsWith('county/')) {
+      const id = path.slice('county/'.length).toLowerCase();
+      const feed = COUNTY_FEEDS[id];
+      if (!feed) {
+        return json(
+          { error: `Unknown or unsupported county: ${id}. Live feeds: ${Object.keys(COUNTY_FEEDS).join(', ')}` },
+          404,
+          env
+        );
+      }
+      return handleCounty(feed, env, ctx);
+    }
+
+    if (path === 'pema') {
+      return handlePema(env, ctx);
+    }
+
+    if (path === 'pema/raw') {
+      const forced = url.searchParams.get('url');
+      if (forced) {
+        return proxyUpstream(forced, 'application/pdf', CACHE_SECONDS.pema, env, ctx, url);
+      }
+      const found = await discoverLatestPemaPdf();
+      if (!found) {
+        return json({ error: 'No recent PEMA daily report PDF found', index: PEMA_DAILY_INDEX }, 404, env);
+      }
+      return proxyUpstream(found.url, 'application/pdf', CACHE_SECONDS.pema, env, ctx, url);
+    }
+
+    if (path === 'geocode') {
+      const q = url.searchParams.get('q') || '';
+      if (!q.trim()) return json({ error: 'geocode requires q' }, 400, env);
+      const limit = url.searchParams.get('limit') || '3';
+      const photon =
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(q + ', Pennsylvania, USA')}&limit=${encodeURIComponent(limit)}&lat=40.5&lon=-77.5`;
+      return proxyUpstream(photon, 'application/json; charset=utf-8', CACHE_SECONDS.geocode, env, ctx, url);
+    }
+
+    if (path.startsWith('montco/')) {
+      const key = path.slice('montco/'.length);
+      if (key === 'units') {
+        const eid = url.searchParams.get('eid') || '';
+        const num = url.searchParams.get('num') || '';
+        const upstream = `${MONTCO.units}?units=1&eid=${encodeURIComponent(eid)}&num=${encodeURIComponent(num)}`;
+        return proxyUpstream(upstream, 'text/html; charset=utf-8', 30, env, ctx, url);
+      }
+      if (MONTCO[key]) {
+        const ctype =
+          key === 'cadmap' ? 'application/geo+json; charset=utf-8' : 'text/html; charset=utf-8';
+        return proxyUpstream(MONTCO[key], ctype, CACHE_SECONDS.montco, env, ctx, url);
+      }
+    }
+
+    if (path === 'overlay/power') {
+      // Public PEMA-derived county power outage feature service
+      const powerUrl =
+        'https://services2.arcgis.com/xtuWQvb2YQnp0z3F/ArcGIS/rest/services/Pennsylvania_County_Power_Outage_Status/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson';
+      return proxyUpstream(powerUrl, 'application/geo+json; charset=utf-8', 120, env, ctx, url);
+    }
+
+    return json({ error: 'Unknown route. See /health' }, 404, env);
+  }
+};
+
+async function handleCounty(feed, env, ctx) {
+  try {
+    if (feed.id === 'montgomery') {
+      // Prefer geometry FeatureServer
+      const res = await fetch(feed.cadmap, {
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+      });
+      if (!res.ok) throw new Error(`Montco CAD map ${res.status}`);
+      const geo = await res.json();
+      const incidents = (geo.features || []).map((f, i) => {
+        const p = f.properties || {};
+        const coords = f.geometry && f.geometry.coordinates;
+        return normalizeIncident({
+          id: p.incidentno || p.OBJECTID || `montco-${i}`,
+          county: 'montgomery',
+          type: p.type || p.incidenttype || '',
+          nature: p.incidenttype || p.type || '',
+          location: p.location || '',
+          municipality: p.mun || '',
+          station: p.station || '',
+          dispatched: p.dispatched || p.DispatchTime || null,
+          lat: coords ? coords[1] : null,
+          lon: coords ? coords[0] : null,
+          source: 'montco-cadmap'
+        });
+      });
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          updated: new Date().toISOString(),
+          count: incidents.length,
+          incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
+    if (feed.id === 'chester') {
+      const res = await fetch(feed.list, {
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+      });
+      if (!res.ok) throw new Error(`Chester WebCAD ${res.status}`);
+      const html = await res.text();
+      const incidents = parseChesterHtml(html);
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          updated: new Date().toISOString(),
+          count: incidents.length,
+          incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
+    if (feed.id === 'york') {
+      const res = await fetch(feed.list, {
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+      });
+      if (!res.ok) throw new Error(`York WebCAD ${res.status}`);
+      const html = await res.text();
+      const incidents = parseYorkHtml(html);
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          updated: new Date().toISOString(),
+          count: incidents.length,
+          incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
+    return json({ error: 'Parser not implemented for ' + feed.id }, 501, env);
+  } catch (err) {
+    return json({ error: String(err.message || err), county: feed.id }, 502, env);
+  }
+}
+
+function parseChesterHtml(html) {
+  const incidents = [];
+  // Rows look like: <tr>...<td>F26069143</td><td>BUILDING</td><td>ENTERPRISE DR & PAOLI PIKE</td><td>East Goshen Township</td><td>12-13-2026 17:07:03</td><td>56</td>
+  const rowRe =
+    /<tr[^>]*>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]*)<\/td>/gi;
+  let m;
+  while ((m = rowRe.exec(html)) !== null) {
+    const [, id, nature, location, mun, dispatched, station] = m;
+    if (/incident\s*no/i.test(id)) continue;
+    incidents.push(
+      normalizeIncident({
+        id: id.trim(),
+        county: 'chester',
+        type: guessCategory(nature),
+        nature: nature.trim(),
+        location: location.trim(),
+        municipality: mun.trim(),
+        station: (station || '').trim(),
+        dispatched: dispatched.trim(),
+        lat: null,
+        lon: null,
+        source: 'chester-webcad'
+      })
+    );
+  }
+  return incidents;
+}
+
+function parseYorkHtml(html) {
+  const incidents = [];
+  // York table: Incident Type | Dispatch Time | Box No. | Incident Type | Street | Cross Street | Nearest Intersection | Location
+  // Simpler approach: pull data rows after Active Incidents
+  const tableMatch = html.match(/Active Incidents[\s\S]*?<table[\s\S]*?<\/table>/i);
+  const block = tableMatch ? tableMatch[0] : html;
+  const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let m;
+  while ((m = rowRe.exec(block)) !== null) {
+    const cells = [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((c) =>
+      c[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+    );
+    if (cells.length < 5) continue;
+    if (/incident\s*type|dispatch\s*time/i.test(cells[0])) continue;
+    const nature = cells[3] || cells[0] || '';
+    const street = cells[4] || '';
+    const location = cells[7] || cells[6] || '';
+    const dispatched = cells[1] || '';
+    incidents.push(
+      normalizeIncident({
+        id: `york-${dispatched}-${street}`.replace(/\s+/g, '_').slice(0, 48),
+        county: 'york',
+        type: guessCategory(nature + ' ' + cells[0]),
+        nature,
+        location: [street, location].filter(Boolean).join(', '),
+        municipality: location,
+        station: cells[2] || '',
+        dispatched,
+        lat: null,
+        lon: null,
+        source: 'york-webcad'
+      })
+    );
+  }
+  return incidents;
+}
+
+function guessCategory(text) {
+  const t = (text || '').toLowerCase();
+  if (/\bfire\b|smoke|structure|brush|alarm|explosion|hazmat|gas\s*leak/.test(t)) return 'fire';
+  if (/\bmva\b|vehicle|accident|collision|crash|traffic|disabled|road\s*closure/.test(t)) return 'traffic';
+  if (/\bems\b|medical|cardiac|respiratory|stroke|cva|fall|overdose|injury|seizure|unconscious/.test(t))
+    return 'ems';
+  if (/police|assault|weapon|shooting|robbery|domestic/.test(t)) return 'police';
+  return 'other';
+}
+
+function normalizeIncident(raw) {
+  return {
+    id: String(raw.id),
+    county: raw.county,
+    category: (raw.type || guessCategory(raw.nature)).toLowerCase(),
+    nature: raw.nature || raw.type || 'Unknown',
+    location: raw.location || '',
+    municipality: raw.municipality || '',
+    station: raw.station || '',
+    dispatched: raw.dispatched || null,
+    lat: raw.lat != null ? Number(raw.lat) : null,
+    lon: raw.lon != null ? Number(raw.lon) : null,
+    source: raw.source || 'unknown'
+  };
+}
+
+async function handlePema(env, ctx) {
+  try {
+    const found = await discoverLatestPemaPdf();
+    if (!found) {
+      return json(
+        {
+          updated: null,
+          period: null,
+          pdfUrl: null,
+          status: {},
+          significantEvents: [],
+          error: 'No recent PEMA daily report PDF found (probed last 14 days)'
+        },
+        200,
+        env,
+        300
+      );
+    }
+
+    const res = await fetch(found.url, {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (!res.ok) throw new Error('PDF fetch ' + res.status);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const text = await extractPdfTextAsync(buf);
+    const cleaned = text
+      .replace(/\s*en-US\s*/g, ' ')
+      .replace(/\\([()])/g, '$1')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n');
+    const parsed = parsePemaText(cleaned, found);
+
+    const toGeo = parsed.significantEvents.filter((e) => e.lat == null && e.geocodeQuery).slice(0, 8);
+    await Promise.all(
+      toGeo.map(async (ev) => {
+        try {
+          const q = encodeURIComponent(ev.geocodeQuery + ', Pennsylvania, USA');
+          const gRes = await fetch(`https://photon.komoot.io/api/?q=${q}&limit=1&lat=40.5&lon=-77.5`, {
+            headers: { 'User-Agent': 'KPSXPLR/1.0' }
+          });
+          if (!gRes.ok) return;
+          const g = await gRes.json();
+          const feat = g.features && g.features[0];
+          if (feat && feat.geometry && feat.geometry.coordinates) {
+            ev.lon = feat.geometry.coordinates[0];
+            ev.lat = feat.geometry.coordinates[1];
+          }
+        } catch (_) {}
+      })
+    );
+
+    return json(parsed, 200, env, CACHE_SECONDS.pema);
+  } catch (err) {
+    return json({ error: String(err.message || err), significantEvents: [] }, 502, env);
+  }
+}
+
+async function discoverLatestPemaPdf() {
+  const base =
+    'https://www.pa.gov/content/dam/copapwp-pagov/en/pema/documents/daily-operations-reports';
+  const now = new Date();
+  for (let ago = 0; ago <= 14; ago++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ago));
+    const yy = String(d.getUTCFullYear());
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mmddyy = `${mm}${dd}${yy.slice(2)}`;
+    const url = `${base}/${yy}/daily%20report%20${mmddyy}.pdf`;
+    try {
+      const head = await fetch(url, {
+        method: 'HEAD',
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+      });
+      if (head.ok) return { url, date: `${yy}-${mm}-${dd}`, mmddyy };
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function inflateZlib(u8) {
+  // Prefer deflate (zlib-wrapped); fall back to raw
+  for (const format of ['deflate', 'deflate-raw']) {
+    try {
+      const ds = new DecompressionStream(format);
+      const ab = await new Response(new Blob([u8]).stream().pipeThrough(ds)).arrayBuffer();
+      return new Uint8Array(ab);
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function extractPdfTextAsync(bytes) {
+  let raw = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    raw += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+  }
+  const out = [];
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let m;
+  const jobs = [];
+  while ((m = streamRe.exec(raw)) !== null) {
+    const payload = m[1];
+    const u8 = new Uint8Array(payload.length);
+    for (let i = 0; i < payload.length; i++) u8[i] = payload.charCodeAt(i) & 0xff;
+    jobs.push(
+      (async () => {
+        const dec = await inflateZlib(u8);
+        if (!dec) return;
+        const text = new TextDecoder('latin-1').decode(dec);
+        const strs = text.match(/\((?:\\.|[^\\)])*\)/g) || [];
+        if (strs.length) out.push(strs.map((s) => s.slice(1, -1)).join(''));
+        const tjs = text.match(/\[([\s\S]*?)\]\s*TJ/g) || [];
+        for (const tj of tjs) {
+          const bits = tj.match(/\((?:\\.|[^\\)])*\)/g) || [];
+          if (bits.length) out.push(bits.map((s) => s.slice(1, -1)).join(''));
+        }
+      })()
+    );
+  }
+  await Promise.all(jobs);
+  return out.join('\n');
+}
+
+function parsePemaText(text, found) {
+  const periodMatch = text.match(/TIME PERIOD:\s*This report covers the period from ([^.]+)\./i);
+  const period = periodMatch ? periodMatch[1].trim() : null;
+
+  const crcc = (text.match(/Commonwealth Response Coordination Center \(CRCC\) Status:\s*([^\n]+)/i) || [])[1];
+  const cwwc = (text.match(/Commonwealth Watch and Warning Center \(CWWC\) Status:\s*([^\n]+)/i) || [])[1];
+  const power = (text.match(/Power Outage Reports:\s*([^\n]+)/i) || [])[1];
+  const roads = (text.match(/Major Road Closures:\s*([^\n]+)/i) || [])[1];
+
+  let countyEoc = [];
+  const eocBlock = text.match(/County EOC Activations:\s*([\s\S]*?)(?:Municipal EOC|CAPABILITIES)/i);
+  if (eocBlock) {
+    const body = eocBlock[1].trim();
+    if (!/^None\b/i.test(body)) {
+      countyEoc = body
+        .split(/\n|;/)
+        .map((s) => s.trim())
+        .filter((s) => s && !/^None$/i.test(s));
+    }
+  }
+
+  const events = [];
+  // Split on OPEN: section — events often start with ALL-CAPS title + County
+  const sigIdx = text.search(/SIGNIFICANT EVENTS:/i);
+  let sig = sigIdx >= 0 ? text.slice(sigIdx) : text;
+  // Cut at weather discussion / closed section if present
+  sig = sig.split(/CLOSED:|WEATHER|DISASTER DECLARATIONS:/i)[0];
+
+  // Pattern: TITLE  County, MM/DD/YY  narrative...
+  const eventRe =
+    /([A-Z][A-Z0-9 \/\(\)\-]{3,80}?)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+County,\s*(\d{1,2}\/\d{1,2}\/\d{2,4})\s+([\s\S]*?)(?=(?:[A-Z][A-Z0-9 \/\(\)\-]{3,80}?\s+[A-Za-z]+(?:\s+[A-Za-z]+)?\s+County,\s*\d{1,2}\/\d{1,2}\/\d{2,4})|$)/g;
+  let em;
+  while ((em = eventRe.exec(sig)) !== null) {
+    const title = em[1].replace(/\s+/g, ' ').trim();
+    const countyName = em[2].trim();
+    const date = em[3].trim();
+    const narrative = em[4].replace(/\s+/g, ' ').trim().slice(0, 1200);
+    if (/^OPEN$/i.test(title)) continue;
+    const countyId = countyName.toLowerCase().replace(/\s+/g, '');
+    const category = guessPemaCategory(title + ' ' + narrative);
+    events.push({
+      id: `pema-${found.mmddyy}-${events.length}-${countyId}`,
+      title,
+      county: countyId,
+      countyName: countyName + ' County',
+      date,
+      narrative,
+      category,
+      lat: null,
+      lon: null,
+      geocodeQuery: `${countyName} County Pennsylvania`,
+      source: 'pema-daily',
+      pdfUrl: found.url
+    });
+  }
+
+  return {
+    updated: new Date().toISOString(),
+    reportDate: found.date,
+    period,
+    pdfUrl: found.url,
+    status: {
+      crcc: crcc ? crcc.trim() : null,
+      cwwc: cwwc ? cwwc.trim() : null,
+      countyEoc,
+      majorRoadClosures: roads && !/^None/i.test(roads.trim()) ? [roads.trim()] : [],
+      powerOutages: power ? power.trim() : null
+    },
+    significantEvents: events,
+    eventCount: events.length
+  };
+}
+
+function guessPemaCategory(text) {
+  const t = (text || '').toLowerCase();
+  if (/road closure|lane restriction|interstate|traffic/.test(t)) return 'traffic';
+  if (/fire|wildfire|explosion/.test(t)) return 'fire';
+  if (/mepa|missing|endangered/.test(t)) return 'other';
+  if (/cyber|ransomware/.test(t)) return 'other';
+  if (/weather|flood|storm|snow|ice/.test(t)) return 'winter';
+  if (/power outage|outage/.test(t)) return 'outage';
+  if (/hazmat|chemical|spill/.test(t)) return 'fire';
+  return 'other';
+}
+
+function corsHeaders(env) {
+  const origin = (env && env.ALLOWED_ORIGIN) || '*';
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400'
+  };
+}
+
+function json(body, status, env, cacheSeconds) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...corsHeaders(env)
+  };
+  if (cacheSeconds) {
+    headers['Cache-Control'] = `public, max-age=${cacheSeconds}`;
+  }
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+async function proxyUpstream(upstreamUrl, contentType, cacheSeconds, env, ctx, requestUrl) {
+  const cache = caches.default;
+  const cacheKey = new Request(requestUrl.toString(), { method: 'GET' });
+  let cached = await cache.match(cacheKey);
+  if (cached) {
+    const h = new Headers(cached.headers);
+    Object.entries(corsHeaders(env)).forEach(([k, v]) => h.set(k, v));
+    return new Response(cached.body, { status: cached.status, headers: h });
+  }
+
+  const res = await fetch(upstreamUrl, {
+    headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness; CORS relay)' }
+  });
+  const buf = await res.arrayBuffer();
+  const headers = {
+    'Content-Type': contentType,
+    'Cache-Control': `public, max-age=${cacheSeconds}`,
+    ...corsHeaders(env)
+  };
+  const out = new Response(buf, { status: res.status, headers });
+  if (res.ok && cacheSeconds > 0) {
+    ctx.waitUntil(cache.put(cacheKey, out.clone()));
+  }
+  return out;
+}

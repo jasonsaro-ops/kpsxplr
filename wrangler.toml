@@ -1,0 +1,8 @@
+name = "kpsxplr"
+main = "worker/src/index.js"
+compatibility_date = "2025-01-01"
+
+# Restrict the CORS relay to your GitHub Pages origin.
+# Update ALLOWED_ORIGIN after you create the repo / Pages site.
+[vars]
+ALLOWED_ORIGIN = "https://jasonsaro-ops.github.io"

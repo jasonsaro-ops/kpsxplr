@@ -1,0 +1,1618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KPSXPLR · Keystone Public Safety XPLR</title>
+<meta name="description" content="KPSXPLR — Keystone Public Safety XPLR. Statewide PA public-safety monitor: active county CAD incidents, PEMA majors, roadway status." />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23060a10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23ffb020' stroke-width='2' opacity='0.9'/%3E%3Ccircle cx='32' cy='32' r='14' fill='none' stroke='%23ffb020' stroke-width='1.5' opacity='0.55'/%3E%3Ccircle cx='32' cy='32' r='6' fill='none' stroke='%23ffb020' stroke-width='1.2' opacity='0.4'/%3E%3Cpath d='M32 32 L50 18' stroke='%23ffb020' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='2.5' fill='%23ffb020'/%3E%3C/svg%3E" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23060a10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23ffb020' stroke-width='2' opacity='0.9'/%3E%3Ccircle cx='32' cy='32' r='14' fill='none' stroke='%23ffb020' stroke-width='1.5' opacity='0.55'/%3E%3Ccircle cx='32' cy='32' r='6' fill='none' stroke='%23ffb020' stroke-width='1.2' opacity='0.4'/%3E%3Cpath d='M32 32 L50 18' stroke='%23ffb020' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='2.5' fill='%23ffb020'/%3E%3C/svg%3E" />
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+<!-- Fonts: Rajdhani for command-console display type, JetBrains Mono for data readouts, Inter for body -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    /* ---- token system ---- */
+    --void:        #060a10;
+    --panel:       #0b121a;
+    --panel-raise: #101a24;
+    --line:        #1c2836;
+    --line-soft:   #141e2a;
+    --text-hi:     #dbe8f2;
+    --text-mid:    #8ea1b3;
+    --text-dim:    #4f6478;
+
+    --amber:       #ffb020;   /* console chrome accent */
+    --amber-dim:   #6b4d16;
+
+    --fire:        #ff4438;
+    --fire-dim:    #401612;
+    --ems:         #2f8fff;
+    --ems-dim:     #0f2a4d;
+    --traffic:     #f5c142;
+    --traffic-dim: #4d3d0f;
+    --other:       #9c7cf0;
+    --other-dim:   #2c2450;
+
+    --ok:          #35d07f;
+    --warn:        #ff9f43;
+    --err:         #ff5252;
+
+    --font-display: 'Rajdhani', sans-serif;
+    --font-mono:    'JetBrains Mono', monospace;
+    --font-body:    'Inter', sans-serif;
+  }
+
+  *{ box-sizing: border-box; margin:0; padding:0; }
+
+  html,body{
+    height:100%;
+    background: var(--void);
+    color: var(--text-hi);
+    font-family: var(--font-body);
+    overflow: hidden;
+  }
+
+  ::-webkit-scrollbar{ width:8px; height:8px; }
+  ::-webkit-scrollbar-track{ background: var(--panel); }
+  ::-webkit-scrollbar-thumb{ background: var(--line); border-radius:4px; }
+  ::-webkit-scrollbar-thumb:hover{ background: var(--text-dim); }
+
+  a { color: var(--ems); }
+
+  /* Background: faint grid + vignette, signature "ops-console" atmosphere */
+  body::before{
+    content:"";
+    position:fixed; inset:0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+    background-size: 42px 42px;
+    pointer-events:none;
+    z-index:0;
+  }
+  body::after{
+    content:"";
+    position:fixed; inset:0;
+    background: radial-gradient(ellipse at 50% 0%, rgba(47,143,255,0.06), transparent 60%);
+    pointer-events:none;
+    z-index:0;
+  }
+
+  #app{
+    position:relative;
+    z-index:1;
+    height:100vh;
+    width:100%;
+    max-width:100vw;
+    overflow:hidden;
+    display:grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "header" "main" "tickers";
+  }
+
+  /* ============ HEADER ============ */
+  header.hdr{
+    grid-area: header;
+    display:flex;
+    align-items:center;
+    gap:18px;
+    padding: 10px 18px;
+    background: linear-gradient(180deg, var(--panel-raise), var(--panel));
+    border-bottom: 1px solid var(--line);
+    box-shadow: 0 2px 18px rgba(0,0,0,0.5);
+  }
+
+  .crest{
+    width:38px; height:38px;
+    border:1.5px solid var(--amber);
+    border-radius:50%;
+    display:flex; align-items:center; justify-content:center;
+    position:relative;
+    flex-shrink:0;
+    overflow:hidden;
+    cursor:pointer;
+    background: transparent;
+    padding:0;
+    color: inherit;
+  }
+  .crest:hover{
+    box-shadow: 0 0 12px rgba(255,176,32,0.35);
+    border-color: #ffc94d;
+  }
+  .crest:focus-visible{
+    outline:2px solid var(--amber);
+    outline-offset:2px;
+  }
+  .crest.spinning .sweep{ animation: spin 0.6s linear infinite; }
+  .crest svg{ width:20px; height:20px; fill: var(--amber); position:relative; z-index:1; }
+  .crest .sweep{
+    position:absolute; inset:0;
+    background: conic-gradient(from 0deg, transparent 0deg, rgba(255,176,32,0.55) 18deg, transparent 40deg);
+    animation: spin 4s linear infinite;
+  }
+  @keyframes spin{ to{ transform: rotate(360deg);} }
+
+  .hdr-title{ line-height:1.1; }
+  .hdr-title .eyebrow{
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--amber);
+    text-transform: uppercase;
+  }
+  .hdr-title h1{
+    font-family: var(--font-display);
+    font-weight:700;
+    font-size: 22px;
+    letter-spacing: 0.5px;
+    color: var(--text-hi);
+  }
+  .hdr-title h1 .hdr-tagline{
+    color: var(--text-mid);
+    font-weight: 600;
+  }
+
+  .hdr-spacer{ flex:1; }
+
+  .status-rail{
+    display:flex;
+    gap:10px;
+    align-items:center;
+  }
+  .status-chip{
+    display:flex; align-items:center; gap:6px;
+    padding: 5px 10px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-mid);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .dot{
+    width:7px; height:7px; border-radius:50%;
+    background: var(--text-dim);
+    box-shadow: none;
+    flex-shrink:0;
+  }
+  .dot.live{ background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: pulse-dot 2s ease-in-out infinite; }
+  .dot.degraded{ background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+  .dot.down{ background: var(--err); box-shadow: 0 0 8px var(--err); }
+  @keyframes pulse-dot{ 0%,100%{ opacity:1;} 50%{ opacity:0.45;} }
+
+  .clock-block{
+    text-align:right;
+    font-family: var(--font-mono);
+    padding-left: 14px;
+    border-left: 1px solid var(--line);
+  }
+  #clock-local{ font-size:18px; font-weight:600; color: var(--text-hi); letter-spacing:1px; }
+  #clock-date{ font-size:10px; color: var(--text-mid); letter-spacing:1px; text-transform:uppercase; }
+
+  /* ============ MAIN GRID ============ */
+  main.grid{
+    grid-area: main;
+    display:grid !important;
+    grid-template-columns: 220px minmax(0, 1fr) 360px !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+    grid-template-areas:
+      "stats map feed"
+      "oos   map feed" !important;
+    overflow:hidden;
+    min-height: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+  .stat-strip{ grid-area: stats; }
+  .oos-strip{ grid-area: oos; }
+  .map-wrap{ grid-area: map; }
+  .feed-rail{ grid-area: feed; }
+  main.grid > *{
+    min-width: 0 !important;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .rail, .stat-strip{
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    padding: 8px 8px 10px;
+    overflow-x: hidden;
+    overflow-y:auto;
+    display:flex;
+    flex-direction:column;
+    gap: 8px;
+    min-width: 0;
+    max-width: 220px;
+  }
+  .legend-block .alert-note{
+    font-size:9.5px;
+    color:var(--text-dim);
+    margin-top:4px;
+    line-height:1.3;
+  }
+  .legend-block .alert-note b{ color:var(--text-mid); }
+  .oos-strip{
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    padding: 6px 8px 10px;
+    overflow: hidden;
+    display:flex;
+    flex-direction:column;
+    min-width: 0;
+    min-height: 0;
+    max-width: 220px;
+    height: 100%;
+  }
+  .oos-strip h3{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+    flex-shrink: 0;
+  }
+
+  .panel-label{
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+
+  .stat-grid{
+    display:grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .stat-grid .stat-card[data-cat="all"]{ grid-column: 1 / -1; }
+
+  .stat-card{
+    background: var(--panel-raise);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--line);
+    border-radius: 3px;
+    padding: 5px 7px;
+    cursor:pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .stat-card:hover{ background: #16212d; }
+  .stat-card.active{ background:#16212d; }
+  .stat-card[data-cat="fire"]{ border-left-color: var(--fire); }
+  .stat-card[data-cat="ems"]{ border-left-color: var(--ems); }
+  .stat-card[data-cat="traffic"]{ border-left-color: var(--traffic); }
+  .stat-card[data-cat="outage"]{ border-left-color: #ff6b00; }
+  .stat-card[data-cat="road511"]{ border-left-color: #c44dff; }
+  .stat-card[data-cat="winter"]{ border-left-color: #7ec8ff; }
+  .stat-card[data-cat="planned"]{ border-left-color: #ff4d9a; }
+  .stat-card[data-cat="other"]{ border-left-color: var(--other); }
+  .stat-card[data-cat="all"]{ border-left-color: var(--amber); }
+
+  .stat-card .n{
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight:700;
+    line-height:1;
+    color: var(--text-hi);
+  }
+  .stat-card .label{
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    letter-spacing: 0.5px;
+    color: var(--text-mid);
+    text-transform: uppercase;
+    margin-top:1px;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+
+  .legend{
+    display:grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-mid);
+  }
+  .legend-row{ display:flex; align-items:center; gap:5px; min-width:0; }
+  .legend-row span:last-child{
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .swatch{ width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+  .swatch.fire{ background: var(--fire); box-shadow:0 0 4px var(--fire); }
+  .swatch.ems{ background: var(--ems); box-shadow:0 0 4px var(--ems); }
+  .swatch.traffic{ background: var(--traffic); box-shadow:0 0 4px var(--traffic); }
+  .swatch.outage{ background: #ff6b00; box-shadow:0 0 4px #ff6b00; }
+  .swatch.road511{ background: #c44dff; box-shadow:0 0 4px #c44dff; }
+  .swatch.winter{ background: #7ec8ff; box-shadow:0 0 4px #7ec8ff; }
+  .swatch.planned{ background: #ff4d9a; box-shadow:0 0 4px #ff4d9a; }
+  .swatch.train{ background:#00f0c8; }
+  .swatch.waze{ background:#b8ff2e; box-shadow:0 0 4px #b8ff2e; }
+  .swatch.other{ background: var(--other); box-shadow:0 0 4px var(--other); }
+
+  .aux-block{
+    background: var(--panel-raise);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 7px 8px;
+  }
+  .aux-block h3{
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing:1px;
+    color: var(--text-mid);
+    text-transform:uppercase;
+    margin-bottom:4px;
+  }
+  .aux-block p{
+    font-size: 10.5px;
+    color: var(--text-mid);
+    line-height:1.35;
+    margin-bottom: 4px;
+  }
+  .aux-btn{
+    display:inline-block;
+    width:100%;
+    text-align:center;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--text-hi);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    text-decoration:none;
+    padding: 5px 6px;
+    border-radius: 3px;
+    cursor:pointer;
+    transition: all 0.15s ease;
+  }
+  .aux-btn:hover{ border-color: var(--amber); color: var(--amber); }
+
+  .oos-block{
+    flex: 1 1 auto;
+    min-height: 80px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    height: 100%;
+  }
+  .oos-list{
+    display:flex; flex-direction:column; gap:4px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    max-height: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-top: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* Only lock overflow when the horizontal marquee is active (half-monitor) */
+  .oos-list.oos-scrolling{
+    overflow: hidden;
+  }
+  .oos-item{
+    background: var(--panel);
+    border: 1px solid var(--line-soft);
+    border-left: 3px solid var(--text-dim);
+    border-radius: 3px;
+    padding: 4px 6px;
+  }
+  .oos-item .oos-unit{
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight:600;
+    color: var(--text-hi);
+    letter-spacing: 0.5px;
+  }
+  .oos-item .oos-status{
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.5px;
+    color: var(--amber);
+    margin-left: 4px;
+  }
+  .oos-item .oos-detail{
+    font-size: 9.5px;
+    color: var(--text-mid);
+    margin-top:1px;
+    line-height:1.3;
+  }
+
+  /* OOS marquee track — used only in half-monitor horizontal strip */
+  .oos-marquee{
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .oos-empty{
+    text-align:center;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1px;
+    padding: 8px 6px;
+  }
+
+  /* ============ MAP ============ */
+  .map-wrap{
+    grid-area: map;
+    position:relative;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    width: 100%;
+    height: 100%;
+  }
+  #map{ width:100%; height:100%; background: var(--void); position:absolute; inset:0; }
+
+  /* Dark console basemap: invert OSM raster tiles */
+  /* Category icon markers on the map */
+  .mx-marker-icon{ background:transparent !important; border:0 !important; }
+  .mx-marker{
+    width:13px; height:13px;
+    display:flex; align-items:center; justify-content:center;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7));
+  }
+  .mx-marker-disc{
+    width:13px; height:13px; border-radius:50%;
+    background: var(--mx, #9c7cf0);
+    border: 1px solid rgba(255,255,255,0.9);
+    display:flex; align-items:center; justify-content:center;
+    color:#0b121a;
+  }
+  .mx-marker-disc svg{ display:block; }
+
+  .layer-toggles{
+    display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;
+  }
+  .layer-toggle{
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    padding: 4px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text-mid);
+    cursor: pointer;
+  }
+  .layer-toggle.active{
+    border-color: #b8ff2e;
+    color: #0b121a;
+    background: #b8ff2e;
+    font-weight: 600;
+  }
+  .layer-toggle:not(.active)::after{
+    content: " OFF";
+    opacity: 0.7;
+  }
+
+  .leaflet-tile-pane{
+    filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.92) saturate(0.85);
+  }
+
+  .map-badge{
+    position:absolute; top:12px; left:12px; z-index:500;
+    background: rgba(11,18,26,0.88);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-mid);
+    letter-spacing: 1px;
+    backdrop-filter: blur(4px);
+  }
+  .map-badge b{ color: var(--amber); }
+
+  .map-reset-btn{
+    position:absolute; top:12px; right:12px; z-index:500;
+    display:flex; align-items:center; gap:6px;
+    background: rgba(11,18,26,0.88);
+    border: 1px solid var(--line);
+    color: var(--text-hi);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding: 7px 12px;
+    border-radius: 4px;
+    cursor:pointer;
+    backdrop-filter: blur(4px);
+    transition: all 0.15s ease;
+  }
+  .map-reset-btn:hover{ border-color: var(--amber); color: var(--amber); }
+  .map-reset-btn svg{ width:12px; height:12px; }
+
+  /* Zoom control: stock Leaflet control repositioned under Statewide
+     (top-left default overlapped the map badge / incident pins) and
+     restyled to match the dark console theme instead of Leaflet's
+     default white buttons. */
+  .leaflet-top.leaflet-right{
+    top: 54px !important; /* sits under Statewide */
+    right: 12px !important;
+  }
+  .leaflet-control-zoom{
+    border: 1px solid var(--line) !important;
+    border-radius: 4px !important;
+    overflow: hidden;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.4) !important;
+  }
+  .leaflet-control-zoom a{
+    background: rgba(11,18,26,0.92) !important;
+    color: var(--text-hi) !important;
+    border-bottom: 1px solid var(--line) !important;
+    width: 30px !important;
+    height: 30px !important;
+    line-height: 30px !important;
+    font-size: 16px !important;
+    backdrop-filter: blur(4px);
+  }
+  .leaflet-control-zoom a:last-child{ border-bottom: none !important; }
+  .leaflet-control-zoom a:hover{
+    background: rgba(255,176,32,0.18) !important;
+    color: var(--amber) !important;
+  }
+
+  .demo-banner{
+    position:absolute; top:12px; left:50%; transform:translateX(-50%);
+    z-index:600;
+    background: rgba(255,82,82,0.15);
+    border: 1px solid var(--err);
+    color: #ffb4b0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding: 6px 14px;
+    border-radius: 4px;
+    display:none;
+    backdrop-filter: blur(4px);
+  }
+  .demo-banner.show{ display:block; }
+
+  /* Inline unit list inside expanded feed cards */
+  .incident-card .expand-hint{
+    font-size:10px;
+    color:var(--text-dim);
+    margin-top:6px;
+    letter-spacing:0.04em;
+  }
+  .incident-card.expanded .expand-hint{ color:var(--amber, #f5c142); }
+  .incident-card .card-units{
+    margin-top:10px;
+    padding-top:10px;
+    border-top:1px solid rgba(255,255,255,0.06);
+  }
+  .incident-card .card-units[hidden]{ display:none; }
+  .card-units-label{
+    font-size:10px;
+    font-weight:700;
+    letter-spacing:0.08em;
+    text-transform:uppercase;
+    color:var(--text-dim);
+    margin-bottom:8px;
+  }
+  .card-units-loading,
+  .card-units-empty{
+    font-size:12px;
+    color:var(--text-dim);
+    padding:4px 0 2px;
+  }
+  .card-units-table{
+    width:100%;
+    border-collapse:collapse;
+    font-size:12px;
+  }
+  .card-units-table th{
+    text-align:left;
+    font-size:10px;
+    font-weight:700;
+    letter-spacing:0.06em;
+    text-transform:uppercase;
+    color:var(--text-dim);
+    padding:0 0 6px;
+    border-bottom:1px solid rgba(255,255,255,0.06);
+  }
+  .card-units-table td{
+    padding:7px 6px 7px 0;
+    border-bottom:1px solid rgba(255,255,255,0.04);
+    vertical-align:middle;
+  }
+  .card-units-table tr:last-child td{ border-bottom:0; }
+  .du-unit{
+    font-family:var(--font-mono, ui-monospace, monospace);
+    font-weight:600;
+    color:#e8eef4;
+  }
+  .du-time{
+    color:var(--text-dim);
+    white-space:nowrap;
+    font-size:11px;
+  }
+  .du-status{
+    display:inline-block;
+    padding:2px 7px;
+    border-radius:999px;
+    font-size:10.5px;
+    font-weight:600;
+  }
+  .du-status.s-arrived{ background:rgba(53,208,127,0.15); color:var(--ok); }
+  .du-status.s-enroute{ background:rgba(47,143,255,0.15); color:#5ba3ff; }
+  .du-status.s-dispatched{ background:rgba(245,193,66,0.15); color:var(--amber, #f5c142); }
+  .du-status.s-clear{ background:rgba(156,124,240,0.12); color:#b49af5; }
+  .du-status.s-other{ background:rgba(255,255,255,0.06); color:var(--text-mid); }
+
+  /* ============ FEED RAIL ============ */
+  .feed-rail{
+    grid-area: feed !important;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+    display:flex !important;
+    flex-direction:column;
+    overflow:hidden;
+    min-width: 0;
+    width: 360px !important;
+    max-width: 360px !important;
+    min-height: 0;
+    z-index: 2;
+  }
+  .feed-head{
+    padding: 12px 14px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .feed-head .panel-label{ margin-bottom:6px; }
+
+  .county-filter-bar{
+    display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px;
+  }
+  .county-chip{
+    font-family: var(--font-mono);
+    font-size:10px; font-weight:600; letter-spacing:0.04em;
+    padding:3px 8px; border-radius:3px; cursor:pointer;
+    background: var(--panel-raise); color: var(--text-mid);
+    border:1px solid var(--line); text-transform:uppercase;
+  }
+  .county-chip:hover{ border-color: var(--amber-dim); color: var(--text-hi); }
+  .county-chip.active{
+    background: rgba(255,176,32,0.12);
+    border-color: var(--amber);
+    color: var(--amber);
+  }
+  .county-tag{
+    font-family: var(--font-mono); font-size:9px; font-weight:600;
+    letter-spacing:0.04em; color: var(--amber); margin-right:4px;
+  }
+  .county-chip.has-live::after{
+    content:'';
+    display:inline-block; width:5px; height:5px; border-radius:50%;
+    background: var(--ok); margin-left:5px; vertical-align:middle;
+  }
+  .feed-filters{ display:flex; gap:6px; flex-wrap:wrap; }
+  .feed-filters.unit-filters{ margin-top:6px; }
+  .feed-filters .filter-group-label{
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    align-self: center;
+    margin-right: 2px;
+  }
+  .filter-btn{
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border: 1px solid var(--line);
+    background: var(--panel-raise);
+    color: var(--text-mid);
+    cursor:pointer;
+  }
+  .filter-btn.active{ color: var(--void); background: var(--amber); border-color: var(--amber); font-weight:600; }
+  .filter-btn[data-unit-status].active{ color: var(--void); background: #5ba3ff; border-color: #5ba3ff; }
+
+  .feed-list{
+    flex:1;
+    overflow-y:auto;
+    padding: 8px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+  }
+
+  .incident-card{
+    background: var(--panel-raise);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--text-dim);
+    border-radius: 4px;
+    padding: 9px 10px;
+    animation: fade-in 0.35s ease;
+    cursor:pointer;
+  }
+  .incident-card:hover{ border-color: var(--amber); }
+  .incident-card.selected{ background:#182632; border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber) inset; }
+  .incident-card[data-cat="fire"]{ border-left-color: var(--fire); }
+  .incident-card[data-cat="ems"]{ border-left-color: var(--ems); }
+  .incident-card[data-cat="traffic"]{ border-left-color: var(--traffic); }
+  .incident-card[data-cat="outage"]{ border-left-color: #ff6b00; }
+  .incident-card[data-cat="road511"]{ border-left-color: #c44dff; }
+  .incident-card[data-cat="winter"]{ border-left-color: #7ec8ff; }
+  .incident-card[data-cat="planned"]{ border-left-color: #ff4d9a; }
+  .incident-card[data-cat="other"]{ border-left-color: var(--other); }
+  @keyframes fade-in{ from{ opacity:0; transform: translateY(-4px);} to{ opacity:1; transform:none;} }
+
+  .incident-card .top-row{
+    display:flex; justify-content:space-between; align-items:baseline;
+    gap:8px;
+  }
+  .incident-card .type{
+    font-family: var(--font-display);
+    font-weight:600;
+    font-size: 13.5px;
+    color: var(--text-hi);
+    text-transform: uppercase;
+  }
+  .incident-card .time{
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-dim);
+    white-space:nowrap;
+  }
+  .incident-card .loc{
+    font-size: 11.5px;
+    color: var(--text-mid);
+    margin-top: 3px;
+    line-height:1.4;
+  }
+  .incident-card .meta{
+    display:flex; gap:8px; flex-wrap:wrap;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-dim);
+    text-transform:uppercase;
+  }
+  .incident-card .meta span{
+    background: var(--panel);
+    border: 1px solid var(--line-soft);
+    padding: 2px 6px;
+    border-radius: 3px;
+  }
+  .incident-card .meta span.geo-yes{ color: var(--ok); border-color: rgba(53,208,127,0.3); }
+  .incident-card .meta span.geo-no{ color: var(--text-dim); }
+  .incident-card .desc{
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 4px;
+    font-style: italic;
+    line-height:1.4;
+  }
+  .incident-card .zoom-hint{
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--amber);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-top: 6px;
+    display:flex; align-items:center; gap:4px;
+  }
+
+  .feed-empty{
+    text-align:center;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 30px 10px;
+    letter-spacing:1px;
+  }
+
+  /* ============ TICKER STACK (dispatch + 511 + waze) ============ */
+  .ticker-stack{
+    grid-area: tickers;
+    display:flex !important;
+    flex-direction:column;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    flex-shrink: 0;
+    z-index: 5;
+  }
+  .ticker-bar{
+    background: var(--panel-raise);
+    border-top: 1px solid var(--line);
+    display:flex;
+    align-items:stretch;
+    height: 28px;
+    overflow:hidden;
+    width: 100%;
+    max-width: 100%;
+  }
+  .ticker-stack .ticker-bar:first-child{ border-top: 0; }
+  .ticker-label{
+    color: var(--void);
+    font-family: var(--font-mono);
+    font-weight:700;
+    font-size: 10px;
+    letter-spacing: 1.2px;
+    display:flex;
+    align-items:center;
+    padding: 0 10px;
+    flex-shrink:0;
+    min-width: 7.5rem;
+    justify-content:center;
+  }
+  .ticker-bar.tk-dispatch .ticker-label{ background: var(--amber); }
+  .ticker-bar.tk-511 .ticker-label{ background: #c44dff; color: #0b121a; }
+  .ticker-bar.tk-waze .ticker-label{ background: #b8ff2e; color: #0b121a; }
+  .ticker-bar.tk-train .ticker-label{ background: #00f0c8; color: #0b121a; }
+  .ticker-track{
+    flex:1;
+    min-width: 0;
+    overflow:hidden;
+    position:relative;
+    /* fixed height track — content is position:absolute so it CANNOT expand page */
+    height: 28px;
+  }
+  .ticker-content{
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    display:flex;
+    align-items:center;
+    white-space:nowrap;
+    width: max-content;
+    animation: ticker-scroll 90s linear infinite;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-hi);
+    padding-left: 0;
+    will-change: transform;
+    pointer-events: auto;
+  }
+  .ticker-content:hover{ animation-play-state: paused; }
+  .ticker-content .tk-empty{
+    color: var(--text-dim);
+    padding-right: 24px;
+  }
+  .ticker-content .tk-item{
+    margin-right: 36px;
+    cursor: pointer;
+    transition: color 0.12s, opacity 0.12s;
+    flex-shrink: 0;
+    color: var(--text-hi);
+  }
+  .ticker-content .tk-item:hover{
+    color: var(--text);
+    text-decoration: underline;
+    opacity: 1;
+  }
+  .ticker-content .tk-fire{ color: var(--fire); }
+  .ticker-content .tk-ems{ color: var(--ems); }
+  .ticker-content .tk-traffic{ color: var(--traffic); }
+  .ticker-content .tk-road511{ color: #c44dff; }
+  .ticker-content .tk-winter{ color: #7ec8ff; }
+  .ticker-content .tk-planned{ color: #ff4d9a; }
+  .ticker-content .tk-waze{ color: #b8ff2e; }
+  .ticker-content .tk-train{ color: #00f0c8; }
+  @keyframes ticker-scroll{ from{ transform: translateX(0);} to{ transform: translateX(-50%);} }
+
+  @media (prefers-reduced-motion: reduce){
+    .ticker-content{ animation: none; }
+    .crest .sweep{ animation: none; }
+    .dot.live{ animation: none; }
+  }
+
+  /* Leaflet marker pulse (custom divIcon uses this class) */
+  .pulse-marker{ position:relative; width:16px; height:16px; }
+  .pulse-marker .core{
+    position:absolute; top:4px; left:4px; width:8px; height:8px;
+    border-radius:50%;
+    border: 1.5px solid rgba(255,255,255,0.85);
+  }
+  .pulse-marker .ring{
+    position:absolute; inset:0;
+    border-radius:50%;
+    opacity:0.55;
+    animation: ring-pulse 1.8s ease-out infinite;
+  }
+  @keyframes ring-pulse{
+    0%{ transform: scale(0.4); opacity:0.6; }
+    100%{ transform: scale(1.9); opacity:0; }
+  }
+  .leaflet-popup-content-wrapper{
+    background: var(--panel-raise);
+    color: var(--text-hi);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+  }
+  .leaflet-popup-tip{ background: var(--panel-raise); }
+  .popup-inner{ font-family: var(--font-body); font-size:12.5px; min-width:180px; }
+  .popup-inner .p-type{ font-family:var(--font-display); font-weight:700; font-size:14px; margin-bottom:4px; text-transform:uppercase; }
+  .popup-inner .p-row{ color: var(--text-mid); font-size:11px; margin-top:2px; }
+
+  .audio-toggle{
+    cursor:pointer;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    transition: all 0.15s ease;
+  }
+  .audio-toggle:hover{ border-color: var(--amber); }
+  .audio-toggle.on{
+    background: rgba(53,208,127,0.1);
+    border-color: rgba(53,208,127,0.4);
+  }
+  .audio-toggle.on span:last-child{ color: var(--ok); }
+  .audio-toggle svg{ width:11px; height:11px; flex-shrink:0; }
+
+  /* ============ RESPONSIVE ============ */
+
+  /* Large tablet / small desktop: keep 3 columns but shrink rails */
+  @media (max-width: 1280px){
+    main.grid{
+      grid-template-columns: 200px minmax(0, 1fr) 320px !important;
+      grid-template-areas:
+        "stats map feed"
+        "oos   map feed" !important;
+    }
+    .stat-strip, .rail{ max-width: 200px; }
+    .oos-strip{ max-width: 200px; }
+    .feed-rail{ width: 320px; max-width: 320px; }
+    .hdr{ gap:12px; padding: 8px 12px; }
+    .hdr-title h1{ font-size: 18px; }
+    .hdr-title .eyebrow{ font-size: 9px; letter-spacing: 2px; }
+    .status-chip{ padding: 4px 8px; font-size: 9.5px; }
+    #clock-local{ font-size: 15px; }
+  }
+
+  /* Tablet: map + feed; stats become a compact top strip */
+  @media (max-width: 980px){
+    header.hdr{
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding: 8px 10px;
+    }
+    .hdr-spacer{ display:none; }
+    .status-rail{
+      order: 3;
+      width: 100%;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .clock-block{
+      margin-left: auto;
+      border-left: 0;
+      padding-left: 0;
+    }
+    .hdr-title h1{ font-size: 16px; }
+    .hdr-title h1 span{ display:none; }
+    .hdr-title .eyebrow{ display:none; }
+
+    main.grid{
+      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-rows: auto minmax(280px, 1fr) minmax(220px, 38vh) !important;
+      grid-template-areas:
+        "rail"
+        "map"
+        "feed" !important;
+    }
+    .rail{ max-width: none; width: 100%; }
+    .feed-rail{ width: 100% !important; max-width: none !important; }
+    .rail{
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: stretch;
+      gap: 6px;
+      padding: 6px 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+      overflow-x: auto;
+      overflow-y: hidden;
+      max-height: none;
+    }
+    .rail > div:first-child{
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .rail .panel-label{ display:none; }
+    .rail .stat-grid{
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 5px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .rail .stat-grid .stat-card[data-cat="all"]{ grid-column: auto; }
+    .rail .stat-card{
+      flex: 0 0 auto;
+      min-width: 64px;
+      padding: 4px 8px;
+    }
+    .rail .stat-card .n{ font-size: 16px; }
+    .rail .stat-card .label{ font-size: 8px; }
+    /* Hide map key + alert note on tablet; OOS becomes a horizontal strip item */
+    .rail > div:nth-child(2){ display:none; }
+    .oos-block{
+      flex: 0 0 auto;
+      min-width: 180px;
+      max-width: 280px;
+      max-height: 72px;
+      padding: 4px 6px;
+    }
+    .oos-block h3{ margin-bottom: 2px; font-size: 8px; }
+    .oos-list{
+      max-height: 48px;
+      overflow-y: auto;
+    }
+    .oos-item{ padding: 2px 5px; }
+    .oos-item .oos-unit{ font-size: 9px; }
+    .oos-item .oos-detail{ display:none; }
+
+    .map-wrap{ min-height: 240px; }
+    .feed-rail{
+      height: auto;
+      border-left: 0;
+      border-top: 1px solid var(--line);
+      min-height: 0;
+    }
+    .feed-head{ padding: 8px 10px 6px; }
+    .feed-filters{ gap: 4px; }
+    .filter-btn{ padding: 3px 6px; font-size: 9px; }
+  }
+
+  /* Phone */
+  @media (max-width: 640px){
+    header.hdr{ padding: 6px 8px; gap: 6px; }
+    .crest{ width: 32px; height: 32px; }
+    .crest svg{ width: 16px; height: 16px; }
+    .hdr-title h1{ font-size: 14px; }
+    .status-rail{ gap: 4px; }
+    .status-chip{
+      padding: 3px 6px;
+      font-size: 8.5px;
+    }
+    .status-chip span:last-child{
+      max-width: 9ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .clock-block #clock-date{ display:none; }
+    #clock-local{ font-size: 13px; }
+
+    main.grid{
+      grid-template-rows: auto minmax(200px, 1fr) minmax(180px, 42vh);
+    }
+    .rail{
+      padding: 5px 6px;
+    }
+    .rail .stat-card{ min-width: 56px; padding: 3px 6px; }
+    .rail .stat-card .n{ font-size: 14px; }
+    .oos-block{ display:none; }
+
+    .map-badge{ font-size: 9px; padding: 3px 6px; }
+    .map-reset-btn{ font-size: 9px; padding: 5px 8px; }
+
+    .feed-head{ padding: 6px 8px; }
+    .incident-card{ padding: 7px 8px; }
+    .ticker{ font-size: 11px; }
+  }
+
+  /* Very narrow */
+  @media (max-width: 400px){
+    .status-rail .audio-toggle span:last-child{ display:none; }
+    .hdr-title h1{ font-size: 13px; }
+  }
+
+  /* ============================================================
+     HALF-MONITOR MODE (≤960px wide)
+     Stats → horizontal strip under header
+     Map + feed side-by-side (no left blank column)
+     OOS → horizontal strip under map
+     ============================================================ */
+  @media (max-width: 960px) {
+    html, body { overflow: hidden; }
+    #app {
+      height: 100vh;
+      max-height: 100vh;
+      grid-template-rows: auto minmax(0, 1fr) 40px !important;
+    }
+
+    header.hdr {
+      gap: 6px !important;
+      padding: 3px 8px !important;
+      height: auto !important;
+      min-height: 36px !important;
+      max-height: 42px !important;
+      box-shadow: none !important;
+      flex-wrap: nowrap !important;
+      align-items: center !important;
+    }
+    .crest { width: 24px !important; height: 24px !important; flex-shrink: 0 !important; }
+    .crest svg { width: 13px !important; height: 13px !important; }
+
+    /* Title block: county + KPSXPLR — Live Incident Monitor */
+    .hdr-title {
+      flex-shrink: 0 !important;
+      min-width: 0 !important;
+    }
+    .hdr-title .eyebrow {
+      display: block !important;
+      font-size: 7px !important;
+      letter-spacing: 1px !important;
+      line-height: 1.1 !important;
+      white-space: nowrap !important;
+    }
+    .hdr-title h1 {
+      display: block !important;
+      font-size: 13px !important;
+      line-height: 1.15 !important;
+      white-space: nowrap !important;
+    }
+    .hdr-title h1 .hdr-tagline,
+    .hdr-title h1 span {
+      display: inline !important;
+      color: var(--text-mid) !important;
+      font-weight: 600 !important;
+      font-size: 11px !important;
+    }
+
+    /* Flexible gap fills negative space between title and status/clock */
+    .hdr-spacer {
+      display: block !important;
+      flex: 1 1 auto !important;
+      min-width: 6px !important;
+    }
+
+    /* WEBCAD / NEXT SYNC / ALERT TONES — sit in the middle-right before clock */
+    .status-rail {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 4px !important;
+      flex-shrink: 1 !important;
+      min-width: 0 !important;
+      order: 0 !important;
+      width: auto !important;
+    }
+    .status-chip {
+      padding: 2px 6px !important;
+      font-size: 8px !important;
+      gap: 4px !important;
+    }
+    .status-chip svg { width: 9px !important; height: 9px !important; }
+    .status-chip .dot { width: 6px !important; height: 6px !important; }
+
+    .clock-block {
+      flex-shrink: 0 !important;
+      margin-left: 0 !important;
+      padding-left: 8px !important;
+    }
+    #clock-local { font-size: 12px !important; }
+    #clock-date { display: none !important; }
+
+    /* 2-col map|feed + top stats strip + bottom OOS strip */
+    main.grid {
+      grid-template-columns: minmax(0, 1fr) 200px !important;
+      grid-template-rows: auto minmax(0, 1fr) auto !important;
+      grid-template-areas:
+        "stats stats"
+        "map   feed"
+        "oos   oos" !important;
+    }
+
+    /* ---- horizontal stats under header ---- */
+    .stat-strip, .rail.stat-strip {
+      grid-area: stats !important;
+      max-width: none !important;
+      width: 100% !important;
+      flex-direction: row !important;
+      align-items: center !important;
+      gap: 6px !important;
+      padding: 3px 6px !important;
+      border-right: 0 !important;
+      border-bottom: 1px solid var(--line) !important;
+      overflow-x: auto !important;
+      overflow-y: hidden !important;
+    }
+    .stat-strip > .panel-label {
+      display: none !important;
+    }
+    .stat-strip .legend-block {
+      display: none !important;
+    }
+    .stat-grid {
+      display: flex !important;
+      flex-direction: row !important;
+      flex-wrap: nowrap !important;
+      gap: 3px !important;
+      width: 100% !important;
+      overflow: visible !important;
+    }
+    .stat-grid .stat-card[data-cat="all"] {
+      grid-column: auto !important;
+    }
+    .stat-card {
+      flex: 1 1 0 !important;
+      min-width: 52px !important;
+      max-width: 78px !important;
+      padding: 2px 4px !important;
+      text-align: center !important;
+    }
+    .stat-card .n { font-size: 13px !important; line-height: 1.1 !important; }
+    .stat-card .label {
+      font-size: 6.5px !important;
+      letter-spacing: 0.2px !important;
+      white-space: nowrap !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+    }
+
+    /* ---- map fills remaining width ---- */
+    .map-wrap {
+      grid-area: map !important;
+      min-height: 0 !important;
+    }
+    .map-badge {
+      font-size: 8px !important;
+      padding: 2px 6px !important;
+      top: 4px !important;
+      left: 4px !important;
+    }
+    .map-reset-btn {
+      top: 4px !important;
+      right: 4px !important;
+      padding: 3px 6px !important;
+      font-size: 8px !important;
+    }
+    .map-reset-btn svg { width: 10px !important; height: 10px !important; }
+    .leaflet-control-zoom {
+      margin-top: 28px !important;
+      margin-right: 4px !important;
+    }
+    .leaflet-control-zoom a {
+      width: 22px !important;
+      height: 22px !important;
+      line-height: 22px !important;
+      font-size: 12px !important;
+    }
+
+    /* ---- feed ---- */
+    .feed-rail {
+      grid-area: feed !important;
+      width: 200px !important;
+      max-width: 200px !important;
+      height: auto !important;
+      border-left: 1px solid var(--line) !important;
+      border-top: 0 !important;
+      min-height: 0 !important;
+    }
+    .feed-head { padding: 4px 6px 3px !important; }
+    .layer-toggle { font-size: 8px !important; padding: 1px 5px !important; }
+    .feed-filters { gap: 2px !important; }
+    .filter-btn { padding: 1px 4px !important; font-size: 7.5px !important; }
+    .feed-list { padding: 4px !important; gap: 4px !important; }
+    .incident-card { padding: 4px 6px !important; }
+    .incident-card .card-type { font-size: 10px !important; }
+    .incident-card .card-loc,
+    .incident-card .card-meta,
+    .incident-card .expand-hint { font-size: 8px !important; }
+    .incident-card .tag { font-size: 7px !important; padding: 0 3px !important; }
+
+    /* ---- OOS horizontal under map ---- */
+    .oos-strip, .oos-block.oos-strip {
+      grid-area: oos !important;
+      max-width: none !important;
+      width: 100% !important;
+      flex-direction: row !important;
+      align-items: center !important;
+      gap: 6px !important;
+      padding: 3px 6px !important;
+      border-right: 0 !important;
+      border-top: 1px solid var(--line) !important;
+      overflow: hidden !important;
+      min-height: 28px !important;
+      max-height: 36px !important;
+    }
+    .oos-strip h3 {
+      flex-shrink: 0 !important;
+      margin: 0 !important;
+      font-size: 8px !important;
+      white-space: nowrap !important;
+    }
+    .oos-list {
+      display: flex !important;
+      flex-direction: row !important;
+      flex-wrap: nowrap !important;
+      overflow: hidden !important;
+      max-height: none !important;
+      flex: 1 1 auto !important;
+      align-items: center !important;
+      min-width: 0 !important;
+    }
+    .oos-marquee {
+      display: flex !important;
+      flex-direction: row !important;
+      flex-wrap: nowrap !important;
+      align-items: center !important;
+      gap: 8px !important;
+      width: max-content !important;
+      animation: oos-scroll 60s linear infinite;
+      will-change: transform;
+    }
+    .oos-list:hover .oos-marquee,
+    .oos-marquee:hover {
+      animation-play-state: paused;
+    }
+    .oos-item {
+      flex: 0 0 auto !important;
+      padding: 2px 8px !important;
+      white-space: nowrap !important;
+    }
+    .oos-item .oos-unit { font-size: 9px !important; }
+    .oos-item .oos-detail { display: none !important; }
+    .oos-empty { font-size: 9px !important; padding: 0 4px !important; }
+    @keyframes oos-scroll {
+      from { transform: translateX(0); }
+      to { transform: translateX(-50%); }
+    }
+
+    /* tickers */
+    .ticker-stack { height: 40px !important; max-height: 40px !important; }
+    .ticker-bar { height: 20px !important; }
+    .ticker-label {
+      font-size: 8px !important;
+      padding: 0 6px !important;
+      min-width: 5.5rem !important;
+    }
+    .ticker-content { font-size: 9px !important; }
+    .ticker-content .tk-item { margin-right: 24px !important; }
+    .ticker-bar.tk-511,
+    .ticker-bar.tk-waze { display: none !important; }
+  }
+
+  @media (max-width: 960px) and (max-height: 600px) {
+    #app { grid-template-rows: auto minmax(0, 1fr) 36px !important; }
+    header.hdr {
+      min-height: 34px !important;
+      max-height: 40px !important;
+    }
+    .ticker-stack { height: 36px !important; max-height: 36px !important; }
+    .ticker-bar { height: 18px !important; }
+    .oos-strip, .oos-block.oos-strip { min-height: 24px !important; max-height: 30px !important; }
+  }
+
+  /* Very short half-monitor height (e.g. 960×540 window) */
+  @media (max-width: 960px) and (max-height: 600px) {
+    #app { grid-template-rows: 28px minmax(0, 1fr) 36px !important; }
+    header.hdr { height: 28px !important; min-height: 28px !important; max-height: 28px !important; }
+    .ticker-stack { height: 36px !important; max-height: 36px !important; }
+    .ticker-bar { height: 18px !important; }
+  }
+
+</style>
+</head>
+<body>
+
+<div id="app">
+
+  <header class="hdr">
+    <button type="button" class="crest" id="crest-refresh" title="Refresh data + reset map & feed to statewide view" aria-label="Refresh data and reset map and feed view">
+      <div class="sweep" aria-hidden="true"></div>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7v6c0 5 4.2 9 10 9s10-4 10-9V7l-10-5zm0 2.2 8 4V13c0 4-3.4 7.4-8 7.8V4.2z"/></svg>
+    </button>
+    <div class="hdr-title">
+      <div class="eyebrow">Commonwealth of Pennsylvania · Public Safety</div>
+      <h1>KPSXPLR <span class="hdr-tagline">— Keystone Public Safety</span></h1>
+    </div>
+
+    <div class="hdr-spacer"></div>
+
+    <div class="status-rail" id="status-rail">
+      <div class="status-chip"><span class="dot" id="dot-arcgis"></span><span id="lbl-arcgis">WEBCAD LIVE</span></div>
+      <div class="status-chip"><span class="dot" id="dot-refresh"></span><span id="lbl-refresh">NEXT SYNC —</span></div>
+      <div class="status-chip"><span class="dot" id="dot-pema"></span><span id="lbl-pema">PEMA —</span></div>
+      <button class="status-chip audio-toggle" id="audio-toggle-btn" title="Play a distinct chime when a new Fire, EMS, or Traffic incident is dispatched">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+        <span id="lbl-audio">ALERT TONES OFF</span>
+      </button>
+    </div>
+
+    <div class="clock-block">
+      <div id="clock-local">--:--:--</div>
+      <div id="clock-date">-- --- ----</div>
+    </div>
+  </header>
+
+  <main class="grid">
+
+    <!-- STATS (left column on desktop; top strip on half-monitor) -->
+    <aside class="rail stat-strip">
+      <div class="panel-label">Active Incidents</div>
+      <div class="stat-grid">
+        <div class="stat-card active" data-cat="all">
+          <div class="n" id="stat-all">0</div>
+          <div class="label">All Active</div>
+        </div>
+        <div class="stat-card" data-cat="fire">
+          <div class="n" id="stat-fire">0</div>
+          <div class="label">Fire</div>
+        </div>
+        <div class="stat-card" data-cat="ems">
+          <div class="n" id="stat-ems">0</div>
+          <div class="label">EMS</div>
+        </div>
+        <div class="stat-card" data-cat="traffic">
+          <div class="n" id="stat-traffic">0</div>
+          <div class="label">Traffic</div>
+        </div>
+        <div class="stat-card" data-cat="outage">
+          <div class="n" id="stat-outage">0</div>
+          <div class="label">Outage</div>
+        </div>
+        <div class="stat-card" data-cat="road511">
+          <div class="n" id="stat-road511">0</div>
+          <div class="label">511 Road</div>
+        </div>
+        <div class="stat-card" data-cat="winter">
+          <div class="n" id="stat-winter">0</div>
+          <div class="label">Winter</div>
+        </div>
+        <div class="stat-card" data-cat="planned">
+          <div class="n" id="stat-planned">0</div>
+          <div class="label">Planned</div>
+        </div>
+        <div class="stat-card" data-cat="train">
+          <div class="n" id="stat-train">0</div>
+          <div class="label">Train</div>
+        </div>
+        <div class="stat-card" data-cat="waze">
+          <div class="n" id="stat-waze">0</div>
+          <div class="label">Waze</div>
+        </div>
+      </div>
+      <div class="legend-block">
+        <div class="panel-label">Map Key</div>
+        <div class="legend">
+          <div class="legend-row"><span class="swatch fire"></span><span>Fire</span></div>
+          <div class="legend-row"><span class="swatch ems"></span><span>EMS</span></div>
+          <div class="legend-row"><span class="swatch traffic"></span><span>Traffic</span></div>
+          <div class="legend-row"><span class="swatch outage"></span><span>Outage</span></div>
+          <div class="legend-row"><span class="swatch road511"></span><span>511 Road</span></div>
+          <div class="legend-row"><span class="swatch winter"></span><span>Winter</span></div>
+          <div class="legend-row"><span class="swatch planned"></span><span>Planned</span></div>
+          <div class="legend-row"><span class="swatch train"></span><span>Train</span></div>
+          <div class="legend-row"><span class="swatch waze"></span><span>Waze</span></div>
+          <div class="legend-row"><span class="swatch other"></span><span>Other</span></div>
+        </div>
+        <p class="alert-note">🔔 <b>Alert Tones</b> in the header for new-dispatch chimes.</p>
+      </div>
+    </aside>
+
+    <!-- CENTER: MAP -->
+    <div class="map-wrap">
+      <div id="map"></div>
+      <div class="map-badge">EPSG:4326 · <b id="badge-count">0</b> plotted · updated <span id="badge-time">—</span></div>
+      <button class="map-reset-btn" id="reset-view-btn" title="Reset to statewide Pennsylvania view">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        Statewide
+      </button>
+      <div class="demo-banner" id="demo-banner">⚠ Live feeds unreachable — showing sample data</div>
+    </div>
+
+    <!-- OOS (left column bottom on desktop; under map on half-monitor) -->
+    <div class="aux-block oos-block oos-strip">
+      <h3>
+        <span>Units Out of Service</span>
+        <span class="dot" id="dot-oos" style="width:6px;height:6px;"></span>
+      </h3>
+      <div id="oos-list" class="oos-list">
+        <div class="oos-empty">CONNECTING…</div>
+      </div>
+    </div>
+
+    <!-- RIGHT: LIVE FEED -->
+    <aside class="feed-rail">
+      <div class="feed-head">
+        <div class="panel-label">Live Dispatch Feed</div>
+        <div class="layer-toggles">
+          <button type="button" class="layer-toggle" id="toggle-waze" aria-pressed="false" title="Show Waze traffic alerts (off by default)">Waze layer</button>
+        </div>
+        <div class="county-filter-bar" id="county-filter-bar">
+        <button type="button" class="county-chip active" data-county="all">ALL PA</button>
+        <button type="button" class="county-chip" data-county="montgomery">Montco</button>
+        <button type="button" class="county-chip" data-county="chester">Chester</button>
+        <button type="button" class="county-chip" data-county="york">York</button>
+      </div>
+      <div class="feed-filters">
+          <button class="filter-btn active" data-filter="all">All</button>
+          <button class="filter-btn" data-filter="fire">Fire</button>
+          <button class="filter-btn" data-filter="ems">EMS</button>
+          <button class="filter-btn" data-filter="traffic">Traffic</button>
+          <button class="filter-btn" data-filter="outage">Outage</button>
+          <button class="filter-btn" data-filter="road511">511 Road</button>
+          <button class="filter-btn" data-filter="winter">Winter</button>
+          <button class="filter-btn" data-filter="planned">Planned</button>
+          <button class="filter-btn" data-filter="train">Train</button>
+          <button class="filter-btn" data-filter="waze">Waze</button>
+        </div>
+        <div class="feed-filters unit-filters" title="Filter by assigned unit status (uses loaded unit data)">
+          <span class="filter-group-label">Units</span>
+          <button class="filter-btn active" data-unit-status="all">All</button>
+          <button class="filter-btn" data-unit-status="dispatched">Dispatched</button>
+          <button class="filter-btn" data-unit-status="enroute">Enroute</button>
+          <button class="filter-btn" data-unit-status="arrived">Arrived</button>
+          <button class="filter-btn" data-unit-status="clear">Clear</button>
+        </div>
+      </div>
+      <div class="feed-list" id="feed-list">
+        <div class="feed-empty">CONNECTING TO CAD FEED…</div>
+      </div>
+    </aside>
+
+  </main>
+
+  <div class="ticker-stack">
+    <div class="ticker-bar tk-dispatch">
+      <div class="ticker-label">LIVE DISPATCH</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-content" data-ticker="dispatch">
+          <span>Awaiting incident data…</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar tk-511">
+      <div class="ticker-label">511 / ROADS</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-511" data-ticker="511">
+          <span>No active 511 events…</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar tk-train">
+      <div class="ticker-label">TRAINS</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-train" data-ticker="train">
+          <span>No active regional rail…</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar tk-waze">
+      <div class="ticker-label">WAZE</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-waze" data-ticker="waze">
+          <span>Waze layer off — enable to list alerts…</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
