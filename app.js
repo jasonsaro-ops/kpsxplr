@@ -52,7 +52,7 @@ const CONFIG = {
     // (no trailing slash). Leave as '' to skip straight to the public
     // CORS-proxy fallbacks below.
     worker: {
-      baseUrl: ''  // set after deploy, e.g. https://kpsxplr.<subdomain>.workers.dev
+      baseUrl: ''  // set after deploy, e.g. https://kpsxplr.jasonsaro.workers.dev
     },
   // Multi-county live feeds (Worker routes). Order = poll order.
   liveCounties: ['montgomery', 'chester', 'york'],
