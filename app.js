@@ -55,7 +55,7 @@ const CONFIG = {
       baseUrl: 'https://kpsxplr.jasonsaro.workers.dev'  // live Worker
     },
   // Multi-county live feeds (Worker routes). Order = poll order.
-  liveCounties: ['montgomery', 'chester', 'york'],
+  liveCounties: ['montgomery', 'chester', 'york', 'lancaster', 'adams'],
   countiesGeoJson: 'pa-counties.geojson',
   // Approximate zoom when jumping to a county
   countyZoom: 10,
@@ -396,7 +396,7 @@ function updateAudioToggleUI() {
 // COUNTY POLYGONS + JUMP / FILTER
 // ---------------------------------------------------------------------
 const COUNTY_NAME_TO_ID = {
-  'montgomery': 'montgomery', 'chester': 'chester', 'york': 'york',
+  'montgomery': 'montgomery', 'chester': 'chester', 'york': 'york', 'lancaster': 'lancaster', 'adams': 'adams',
   'bucks': 'bucks', 'lancaster': 'lancaster', 'cumberland': 'cumberland',
   'dauphin': 'dauphin', 'lebanon': 'lebanon', 'adams': 'adams',
   'philadelphia': 'philadelphia', 'delaware': 'delaware', 'berks': 'berks',
@@ -2162,7 +2162,8 @@ async function fetchOverlays() {
     ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
     ['wazeJams', urls.wazeJams, normalizeWazeJams],
     // Statewide 511PA (Worker needs PA511_API_KEY secret) — no upstream URL required
-    ['511', 'worker-only', normalizeRoadConditions]
+    ['511', 'worker-only', normalizeRoadConditions],
+    ['turnpike', 'worker-only', normalizeRoadConditions]
   ];
 
   const results = await Promise.allSettled(

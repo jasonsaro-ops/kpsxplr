@@ -143,3 +143,25 @@ Without the key the route returns HTTP 503 with setup instructions (map still wo
 
 Official alternate (requires PennDOT RCRS approval you already were denied):  
 `https://eventsdata.dot.pa.gov/liveEvents`
+
+
+---
+
+## Additional live feeds (v0.4)
+
+| Source | Worker route | Notes |
+|--------|--------------|-------|
+| Lancaster LCWC CAD | `/county/lancaster` | Public RSS → geocoded pins |
+| Adams County CAD | `/county/adams` | `incidents.adamscountypa.gov/api/calls` |
+| PA Turnpike advisories | `/overlay/turnpike` | Parsed from travel-advisories page |
+| 511PA statewide | `/overlay/511` | Needs free key → secret `PA511_API_KEY` |
+
+### Not wired (and why)
+
+| Source | Reason |
+|--------|--------|
+| `511pa.com/list/events` / `List/Alerts` | CloudFront 403 without session/key; use `/overlay/511` with API key |
+| Crimewatch PA incidents | Agency press blotters (not live CAD); no public bulk JSON |
+| PSP Public Information Release Reports | Coveo search UI; press releases, not live map pins |
+
+Register 511PA key: https://511pa.com/developers

@@ -14,7 +14,11 @@
  *   /overlay/road        → Montco 511 / RCRS road conditions (GeoJSON, CORS)
  *   /overlay/winter      → Montco winter road conditions (GeoJSON, CORS)
  *   /overlay/planned     → Montco planned events (GeoJSON, CORS)
+ *   /overlay/turnpike    → PA Turnpike travel advisories (parsed + geocoded)
+ *   /overlay/511         → Statewide 511PA events (requires PA511_API_KEY)
+ * Counties with live CAD: montgomery, chester, york, lancaster, adams
  */
+
 
 const MONTCO = {
   rss: 'https://webapp07.montcopa.org/eoc/cadinfo/livecadrss.asp',
@@ -65,6 +69,24 @@ const COUNTY_FEEDS = {
     hasGeometry: false,
     list: 'https://ycdes.org/webcad/default.aspx',
     geocodeBias: { lat: 39.92, lon: -76.72 }
+  },
+  lancaster: {
+    id: 'lancaster',
+    name: 'Lancaster County',
+    type: 'rss',
+    hasGeometry: false,
+    list: 'https://webcad.lcwc911.us/Pages/Public/LiveIncidentsFeed.aspx',
+    page: 'https://www.lcwc911.us/live-incident-list',
+    geocodeBias: { lat: 40.04, lon: -76.25 }
+  },
+  adams: {
+    id: 'adams',
+    name: 'Adams County',
+    type: 'json',
+    hasGeometry: false,
+    list: 'https://incidents.adamscountypa.gov/api/calls',
+    page: 'https://incidents.adamscountypa.gov/',
+    geocodeBias: { lat: 39.87, lon: -77.29 }
   }
 };
 
@@ -183,6 +205,7 @@ export default {
             '/overlay/wazeAlerts',
             '/overlay/wazeJams',
             '/overlay/511',
+            '/overlay/turnpike',
             '/511/events',
             '/oos',
             '/incidents',
@@ -271,6 +294,7 @@ export default {
     if (path.startsWith('overlay/')) {
       const key = path.slice('overlay/'.length).toLowerCase();
       if (key === '511') return handlePa511(env, ctx, url);
+      if (key === 'turnpike') return handleTurnpike(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -530,6 +554,68 @@ async function handleCounty(feed, env, ctx) {
       );
     }
 
+    if (feed.id === 'lancaster' || feed.type === 'rss') {
+      const res = await fetch(feed.list, {
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+      });
+      if (!res.ok) throw new Error(`Lancaster RSS ${res.status}`);
+      const xml = await res.text();
+      let incidents = parseLancasterRss(xml);
+      incidents = await geocodeIncidents(
+        incidents,
+        feed.geocodeBias || { lat: 40.04, lon: -76.25 },
+        40,
+        feed.id
+      );
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          updated: new Date().toISOString(),
+          count: incidents.length,
+          geocoded: incidents.filter((i) => i.lat != null).length,
+          source: feed.list,
+          incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
+    if (feed.id === 'adams' || feed.type === 'json') {
+      const res = await fetch(feed.list, {
+        headers: {
+          'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+          Accept: 'application/json'
+        }
+      });
+      if (!res.ok) throw new Error(`Adams API ${res.status}`);
+      const data = await res.json();
+      let incidents = parseAdamsCalls(data);
+      incidents = await geocodeIncidents(
+        incidents,
+        feed.geocodeBias || { lat: 39.87, lon: -77.29 },
+        40,
+        feed.id
+      );
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          updated: data.timestamp || new Date().toISOString(),
+          monitoring_active: data.monitoring_active,
+          count: incidents.length,
+          geocoded: incidents.filter((i) => i.lat != null).length,
+          source: feed.list,
+          incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
     return json({ error: 'Parser not implemented for ' + feed.id }, 501, env);
   } catch (err) {
     return json({ error: String(err.message || err), county: feed.id }, 502, env);
@@ -748,6 +834,197 @@ function normalizeIncident(raw) {
     lon: raw.lon != null ? Number(raw.lon) : null,
     source: raw.source || 'unknown'
   };
+}
+
+
+/** Lancaster County-Wide Communications public RSS */
+function parseLancasterRss(xml) {
+  const items = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let m;
+  while ((m = itemRe.exec(xml))) {
+    const block = m[1];
+    const title = (block.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || '';
+    const desc = (block.match(/<description>([\s\S]*?)<\/description>/i) || [])[1] || '';
+    const guid = (block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i) || [])[1] || '';
+    const pub = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) || [])[1] || '';
+    const clean = (s) =>
+      String(s || '')
+        .replace(/<!\[CDATA\[|\]\]>/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim();
+    const nature = clean(title);
+    const d = clean(desc);
+    // DESCRIPTION: MUNICIPALITY; LOCATION; UNIT;
+    const parts = d.split(';').map((x) => x.trim()).filter(Boolean);
+    const municipality = parts[0] || '';
+    const location = parts[1] || parts[0] || '';
+    const station = parts[2] || '';
+    items.push(
+      normalizeIncident({
+        id: clean(guid) || `lanc-${items.length}`,
+        county: 'lancaster',
+        type: nature,
+        nature,
+        location,
+        municipality,
+        station,
+        dispatched: pub ? new Date(pub).toISOString() : null,
+        lat: null,
+        lon: null,
+        source: 'lcwc-rss'
+      })
+    );
+  }
+  return items;
+}
+
+/** Adams County live CAD JSON */
+function parseAdamsCalls(data) {
+  const calls = (data && data.calls) || [];
+  return calls.map((c, i) => {
+    const nature = c.type || c.nature || c.call_type || c.incident_type || 'Call';
+    const location =
+      c.location || c.address || c.street || c.intersection || c.place || '';
+    const municipality = c.municipality || c.city || c.township || c.boro || '';
+    const lat =
+      c.lat != null
+        ? Number(c.lat)
+        : c.latitude != null
+          ? Number(c.latitude)
+          : c.y != null
+            ? Number(c.y)
+            : null;
+    const lon =
+      c.lon != null
+        ? Number(c.lon)
+        : c.longitude != null
+          ? Number(c.longitude)
+          : c.x != null
+            ? Number(c.x)
+            : null;
+    return normalizeIncident({
+      id: c.call_number || c.id || c.call_id || `adams-${i}`,
+      county: 'adams',
+      type: nature,
+      nature,
+      location,
+      municipality,
+      station: c.unit || c.units || c.station || '',
+      dispatched: c.time || c.dispatched || c.timestamp || data.timestamp || null,
+      lat: Number.isFinite(lat) ? lat : null,
+      lon: Number.isFinite(lon) ? lon : null,
+      source: 'adams-api'
+    });
+  });
+}
+
+/**
+ * PA Turnpike travel advisories page → GeoJSON points (geocoded from free text).
+ * Source: https://www.paturnpike.com/traveling/travel-advisories
+ */
+async function handleTurnpike(env, ctx) {
+  try {
+    const res = await fetch('https://www.paturnpike.com/traveling/travel-advisories', {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (!res.ok) throw new Error('Turnpike page ' + res.status);
+    const html = await res.text();
+    const advisories = parseTurnpikeHtml(html);
+    // Geocode as incidents then map to features
+    const asInc = advisories.map((a, i) =>
+      normalizeIncident({
+        id: a.id || `ptc-${i}`,
+        county: '',
+        type: 'turnpike',
+        nature: a.title || 'Turnpike advisory',
+        location: a.query,
+        municipality: '',
+        station: '',
+        dispatched: null,
+        lat: null,
+        lon: null,
+        source: 'paturnpike'
+      })
+    );
+    await geocodeIncidents(asInc, { lat: 40.15, lon: -77.0 }, 25, 'dauphin');
+    const features = asInc.map((inc, i) => {
+      const a = advisories[i];
+      return {
+        type: 'Feature',
+        geometry:
+          inc.lat != null && inc.lon != null
+            ? { type: 'Point', coordinates: [inc.lon, inc.lat] }
+            : null,
+        properties: {
+          eventID: inc.id,
+          eventType: 'turnpike',
+          facility: a.road || 'PA Turnpike',
+          description: a.text,
+          title: a.title,
+          source: 'paturnpike',
+          url: 'https://www.paturnpike.com/traveling/travel-advisories',
+          _approx: !!inc._approx
+        }
+      };
+    });
+    return json(
+      {
+        type: 'FeatureCollection',
+        attribution: 'PA Turnpike Commission',
+        count: features.length,
+        features
+      },
+      200,
+      env,
+      300
+    );
+  } catch (err) {
+    return json({ error: String(err.message || err) }, 502, env);
+  }
+}
+
+function parseTurnpikeHtml(html) {
+  const clean = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  const out = [];
+  const seen = new Set();
+  // Prefer structured cards / list items mentioning road work / closures
+  const blocks = clean.match(
+    /<(?:p|div|li|h[1-6]|td)[^>]*>[\s\S]{15,400}?<\/(?:p|div|li|h[1-6]|td)>/gi
+  ) || [];
+  for (const b of blocks) {
+    let text = b.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    text = text.replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ');
+    if (text.length < 25 || text.length > 320) continue;
+    if (!/(road work|shoulder|lane|closed|closure|accident|incident|delay|I-\d+|milepost|MP\s*\d+)/i.test(text))
+      continue;
+    if (/cookie|javascript|subscribe|twitter|follow|menu|navigation/i.test(text)) continue;
+    const key = text.slice(0, 80).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const roadM = text.match(/\b(I-?\d+|PA\s*Turnpike|Northeast Extension|I-276|I-76|I-95)\b/i);
+    const road = roadM ? roadM[1] : 'PA Turnpike';
+    // Build geocode query
+    const mp = text.match(/\b(?:milepost|MP)\s*(\d+(?:\.\d+)?)/i);
+    const query = mp
+      ? `${road} milepost ${mp[1]}, Pennsylvania`
+      : `${text.slice(0, 120)}, Pennsylvania`;
+    out.push({
+      id: 'ptc-' + out.length,
+      title: text.slice(0, 80),
+      text,
+      road,
+      query
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
 }
 
 async function handlePema(env, ctx) {
