@@ -186,3 +186,19 @@ Register 511PA key: https://511pa.com/developers
 bash
 # optional region id:
 ```
+
+
+---
+
+## IPAWS / NWS alerts (v0.7)
+
+| Route | What it is |
+|-------|------------|
+| `/overlay/nws` (aliases: `/overlay/ipaws`, `/overlay/alerts`) | **Live** NWS CAP GeoJSON for PA via `api.weather.gov/alerts/active?area=PA`, plus recent OpenFEMA IPAWS archive points that fall in PA |
+
+### Access reality
+- **Weather alerts (NWS)** — free, public, near real-time → wired now
+- **Full IPAWS All-Hazards feed** (non-weather WEA/EAS from local authorities) — requires a **FEMA MOA**; email **ipaws@fema.dhs.gov**
+- **OpenFEMA `IpawsArchivedAlerts`** — public historical/recent CAP; used as a supplement (not a substitute for the live All-Hazards feed)
+
+UI filter chip: **IPAWS/NWS**

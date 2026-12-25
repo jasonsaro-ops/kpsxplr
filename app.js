@@ -2177,7 +2177,8 @@ async function fetchOverlays() {
     ['trains', 'worker-only', normalizeTrains], // Worker: SEPTA + Amtrak
     ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
     ['wazeJams', urls.wazeJams, normalizeWazeJams],
-    ['511', 'worker-only', normalizeRoadConditions]
+    ['511', 'worker-only', normalizeRoadConditions],
+    ['nws', 'worker-only', normalizeIpawsAlerts]
   ];
   // Slow scrapers are loaded separately via fetchSlowOverlays()
   void urls;
@@ -2237,6 +2238,35 @@ function normalizePowerOutages(fc) {
   }).filter(Boolean);
 }
 
+
+
+function normalizeIpawsAlerts(geojson) {
+  const features = (geojson && geojson.features) || [];
+  return features.map((f, i) => {
+    const p = f.properties || {};
+    const coords = f.geometry && f.geometry.coordinates;
+    if (!coords) return null;
+    const [lon, lat] = coords;
+    const sev = String(p.severity || '').toLowerCase();
+    return {
+      id: p.eventID ? String(p.eventID) : `ipaws-${i}`,
+      incidentno: '',
+      type: `ALERT — ${p.eventType || p.title || 'IPAWS'}`.slice(0, 100),
+      address: p.areaDesc || p.countyName || '',
+      municipality: p.countyName || '',
+      station: p.sender || '',
+      dispatched: p.sent || '',
+      description: p.title || p.description || '',
+      cat: 'ipaws',
+      severity: sev,
+      lat, lon,
+      geometry: p._polygon || null,
+      source: p.source || 'ipaws',
+      url: p.url || '',
+      _sortKey: toSortKey(p.sent) || Date.now()
+    };
+  }).filter(Boolean);
+}
 
 function normalizePressReports(geojson) {
   const features = (geojson && geojson.features) || [];
@@ -2745,6 +2775,7 @@ function tickerClassFor(cat) {
   if (cat === 'traffic') return 'tk-traffic';
   if (cat === 'road511' || cat === 'turnpike') return 'tk-road511';
   if (cat === 'crimewatch' || cat === 'pirr') return 'tk-traffic';
+  if (cat === 'ipaws') return 'tk-outage';
   if (cat === 'winter') return 'tk-winter';
   if (cat === 'planned') return 'tk-planned';
   if (cat === 'waze') return 'tk-waze';
@@ -3003,6 +3034,7 @@ function categoryPriority(cat) {
     case 'ems': return 2;
     case 'traffic': return 3;
     case 'road511': return 4;
+    case 'ipaws': return 2;
     case 'crimewatch': return 5;
     case 'pirr': return 5;
     case 'turnpike': return 4;

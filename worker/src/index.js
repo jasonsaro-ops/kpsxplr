@@ -211,6 +211,8 @@ export default {
             '/overlay/winter',
             '/overlay/planned',
             '/overlay/trains',
+            '/overlay/nws',
+            '/overlay/ipaws',
             '/overlay/wazeAlerts',
             '/overlay/wazeJams',
             '/overlay/511',
@@ -218,6 +220,8 @@ export default {
             '/overlay/crimewatch',
             '/overlay/pirr',
             '/overlay/trains',
+            '/overlay/nws',
+            '/overlay/ipaws',
             '/511/events',
             '/oos',
             '/incidents',
@@ -310,6 +314,7 @@ export default {
       if (key === 'crimewatch') return handleCrimewatch(env, ctx);
       if (key === 'pirr') return handlePirr(env, ctx);
       if (key === 'trains' || key === 'rail') return handleTrains(env, ctx);
+      if (key === 'nws' || key === 'ipaws' || key === 'alerts') return handleNwsAlerts(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -957,6 +962,160 @@ function parseAdamsCalls(data) {
  *  - SEPTA Regional Rail (TrainView JSON, free)
  *  - Amtrak trains currently inside PA bbox (Amtraker community API)
  */
+
+/**
+ * NWS active alerts for Pennsylvania (CAP via api.weather.gov).
+ * These are the public, free alerts that also flow through IPAWS for weather.
+ * True live IPAWS All-Hazards non-weather feed requires a FEMA MOA (ipaws@fema.dhs.gov).
+ *
+ * Also merges recent OpenFEMA IPAWS Archived Alerts that intersect PA bbox when available.
+ * Routes: /overlay/nws  /overlay/ipaws  /overlay/alerts
+ */
+async function handleNwsAlerts(env, ctx) {
+  const features = [];
+
+  // 1) Live NWS CAP/GeoJSON for PA
+  try {
+    const res = await fetch('https://api.weather.gov/alerts/active?area=PA', {
+      headers: {
+        'User-Agent': 'KPSXPLR/1.0 (public-safety awareness; contact: github.com/kpsxplr)',
+        Accept: 'application/geo+json'
+      }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      for (const f of data.features || []) {
+        const p = f.properties || {};
+        const g = f.geometry;
+        // Prefer centroid of polygon for pin; keep geometry for optional polygon layer
+        let lon = null;
+        let lat = null;
+        if (g && g.type === 'Point' && g.coordinates) {
+          lon = g.coordinates[0];
+          lat = g.coordinates[1];
+        } else if (g) {
+          const c = roughCentroid(g);
+          if (c) {
+            lon = c[0];
+            lat = c[1];
+          }
+        }
+        features.push({
+          type: 'Feature',
+          geometry: lon != null ? { type: 'Point', coordinates: [lon, lat] } : null,
+          properties: {
+            eventID: p.id || p['@id'] || features.length,
+            eventType: p.event || 'Alert',
+            category: 'ipaws',
+            severity: p.severity || '',
+            urgency: p.urgency || '',
+            certainty: p.certainty || '',
+            title: p.headline || p.event || 'NWS Alert',
+            description: (p.description || '').slice(0, 400),
+            instruction: (p.instruction || '').slice(0, 200),
+            areaDesc: p.areaDesc || '',
+            countyName: (p.areaDesc || '').split(';')[0] || '',
+            sent: p.sent || p.effective || '',
+            ends: p.ends || p.expires || '',
+            sender: p.senderName || p.sender || 'NWS',
+            url: p['@id'] || p.id || '',
+            source: 'nws-cap',
+            channel: 'IPAWS/NWS',
+            _polygon: g || null
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  // 2) OpenFEMA IPAWS archive — last 24h, keep those whose geometry hits PA bbox
+  try {
+    const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, '.000z');
+    const u =
+      'https://www.fema.gov/api/open/v1/IpawsArchivedAlerts' +
+      `?$top=40&$orderby=sent%20desc&$filter=sent%20ge%20%27${since}%27`;
+    const res = await fetch(u, {
+      headers: {
+        'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+        Accept: 'application/json'
+      }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const recs = data.IpawsArchivedAlerts || [];
+      for (const r of recs) {
+        const g = r.searchGeometry;
+        const c = g ? roughCentroid(g) : null;
+        if (!c) continue;
+        const [lon, lat] = c;
+        // PA loose bbox
+        if (lat < 39.5 || lat > 42.3 || lon < -80.6 || lon > -74.5) continue;
+        const infos = r.infos || [];
+        const info = infos[0] || {};
+        const areas = info.areas || [];
+        const areaDesc = (areas[0] && areas[0].description) || '';
+        const id = r.id || r.identifier;
+        // de-dupe vs NWS by rough location+event
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lon, lat] },
+          properties: {
+            eventID: 'ipaws-' + id,
+            eventType: info.event || r.msgType || 'IPAWS',
+            category: 'ipaws',
+            severity: info.severity || '',
+            urgency: info.urgency || '',
+            title: info.headline || info.event || 'IPAWS Alert',
+            description: (info.description || '').slice(0, 400),
+            areaDesc,
+            sent: r.sent || '',
+            sender: r.sender || '',
+            source: 'openfema-ipaws',
+            channel: 'IPAWS Archive',
+            _approx: false
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  return json(
+    {
+      type: 'FeatureCollection',
+      attribution: 'NWS api.weather.gov + OpenFEMA IPAWS Archived Alerts',
+      note:
+        'Live weather CAP is public. Full non-weather IPAWS All-Hazards feed requires FEMA MOA (ipaws@fema.dhs.gov).',
+      count: features.length,
+      features
+    },
+    200,
+    env,
+    120
+  );
+}
+
+/** Very small centroid helper for Polygon / MultiPolygon GeoJSON */
+function roughCentroid(g) {
+  if (!g) return null;
+  let coords = null;
+  if (g.type === 'Point') return g.coordinates;
+  if (g.type === 'Polygon') coords = g.coordinates && g.coordinates[0];
+  if (g.type === 'MultiPolygon')
+    coords = g.coordinates && g.coordinates[0] && g.coordinates[0][0];
+  if (!coords || !coords.length) return null;
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (const pt of coords) {
+    if (!pt || pt.length < 2) continue;
+    sx += Number(pt[0]);
+    sy += Number(pt[1]);
+    n++;
+  }
+  if (!n) return null;
+  return [sx / n, sy / n];
+}
+
 async function handleTrains(env, ctx) {
   const features = [];
   // SEPTA
