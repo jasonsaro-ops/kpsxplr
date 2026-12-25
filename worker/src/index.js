@@ -213,6 +213,7 @@ export default {
             '/overlay/trains',
             '/overlay/nws',
             '/overlay/ipaws',
+            '/overlay/power',
             '/overlay/wazeAlerts',
             '/overlay/wazeJams',
             '/overlay/511',
@@ -222,6 +223,7 @@ export default {
             '/overlay/trains',
             '/overlay/nws',
             '/overlay/ipaws',
+            '/overlay/power',
             '/511/events',
             '/oos',
             '/incidents',
@@ -315,6 +317,7 @@ export default {
       if (key === 'pirr') return handlePirr(env, ctx);
       if (key === 'trains' || key === 'rail') return handleTrains(env, ctx);
       if (key === 'nws' || key === 'ipaws' || key === 'alerts') return handleNwsAlerts(env, ctx);
+      if (key === 'power' || key === 'outages') return handlePowerOutages(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -971,6 +974,221 @@ function parseAdamsCalls(data) {
  * Also merges recent OpenFEMA IPAWS Archived Alerts that intersect PA bbox when available.
  * Routes: /overlay/nws  /overlay/ipaws  /overlay/alerts
  */
+
+/**
+ * Statewide PA power outages.
+ * Primary: MassOutage free public API (no key) — county-level customers out.
+ * Optional: PowerOutage.us if POWEROUTAGE_API_KEY secret is set.
+ * Note: PEMA ArcGIS outage layers currently require a token.
+ * PJM reports transmission/equipment outages, not customer meter outages.
+ */
+async function handlePowerOutages(env, ctx) {
+  const features = [];
+  let attribution = 'MassOutage.com';
+  let note = '';
+
+  // Optional PowerOutage.us (paid/key)
+  const poKey = (env && (env.POWEROUTAGE_API_KEY || env.POWEROUTAGE_KEY)) || '';
+  if (poKey) {
+    try {
+      // PA stateId is typically looked up; try common query
+      const u =
+        'https://poweroutage.us/api/v2/outages/counties?include=fips&minCustomersOut=1';
+      const res = await fetch(u, {
+        headers: {
+          Authorization: 'Bearer ' + poKey,
+          'User-Agent': 'KPSXPLR/1.0',
+          Accept: 'application/json'
+        }
+      });
+      if (res.ok) {
+        const payload = await res.json();
+        const rows = payload.data || payload || [];
+        for (const row of rows) {
+          const fips = (row.fips && (row.fips.full || row.fips)) || '';
+          if (fips && !String(fips).startsWith('42')) continue;
+          const countyName = (row.name || '').replace(/\s+County$/i, '').toLowerCase();
+          const centroid = COUNTY_CENTROIDS[countyName];
+          if (!centroid) continue;
+          const out = Number(row.customersOut || row.customers_out || 0);
+          if (out <= 0) continue;
+          const tracked = Number(row.customersTracked || row.customers_tracked || 0);
+          const pct = tracked > 0 ? ((out / tracked) * 100).toFixed(2) : '';
+          features.push({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [centroid[0], centroid[1]] },
+            properties: {
+              eventID: 'po-' + (fips || countyName),
+              eventType: 'outage',
+              category: 'outage',
+              customers_out: out,
+              customers_tracked: tracked,
+              percent_out: pct,
+              municipality: row.name || countyName,
+              countyName: row.name || countyName,
+              primary_utility: row.utilityName || '',
+              last_updated: row.lastUpdatedAt || '',
+              source: 'poweroutage.us',
+              severity: outageSeverityPct(Number(pct) || 0, out)
+            }
+          });
+        }
+        if (features.length) attribution = 'PowerOutage.us';
+      }
+    } catch (_) {}
+  }
+
+  // MassOutage free fallback / primary
+  if (!features.length) {
+    try {
+      const res = await fetch('https://massoutage.com/api/v1/live/map', {
+        headers: {
+          'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+          Accept: 'application/json'
+        }
+      });
+      if (!res.ok) throw new Error('MassOutage ' + res.status);
+      const payload = await res.json();
+      const counties = (payload.data && payload.data.counties) || {};
+      // Array schema: [customers_out, pct, ?, ?, ?, ?, customers_tracked]
+      for (const [fips, arr] of Object.entries(counties)) {
+        if (!String(fips).startsWith('42')) continue;
+        if (!Array.isArray(arr) || arr.length < 1) continue;
+        const out = Number(arr[0]) || 0;
+        if (out <= 0) continue;
+        const pct = Number(arr[1]) || 0;
+        const tracked = Number(arr[6]) || 0;
+        const countyName = fipsToCountyName(fips);
+        const centroid = COUNTY_CENTROIDS[countyName] || countyCentroidFromFips(fips);
+        if (!centroid) continue;
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [centroid[0], centroid[1]] },
+          properties: {
+            eventID: 'mo-' + fips,
+            eventType: 'outage',
+            category: 'outage',
+            customers_out: out,
+            customers_tracked: tracked,
+            percent_out: pct,
+            municipality: countyName,
+            countyName: countyName,
+            fips,
+            primary_utility: '',
+            last_updated: (payload.data && payload.data.generated_at) || '',
+            source: 'massoutage',
+            severity: outageSeverityPct(pct, out)
+          }
+        });
+      }
+      attribution = 'MassOutage.com (aggregated utility reports)';
+      note =
+        'County-level pins at county centroids. poweroutage.us needs API key (info@poweroutage.com). PJM is transmission-only, not customer meters.';
+    } catch (err) {
+      return json({ error: String(err.message || err), features: [] }, 502, env);
+    }
+  }
+
+  return json(
+    {
+      type: 'FeatureCollection',
+      attribution,
+      note,
+      count: features.length,
+      features
+    },
+    200,
+    env,
+    180
+  );
+}
+
+function outageSeverityPct(pct, customersOut) {
+  if (pct >= 20 || customersOut >= 10000) return 'extreme';
+  if (pct >= 5 || customersOut >= 2000) return 'severe';
+  if (pct >= 1 || customersOut >= 500) return 'moderate';
+  return 'minor';
+}
+
+/** Map PA county FIPS (42xxx) to COUNTY_CENTROIDS key */
+function fipsToCountyName(fips) {
+  const map = {
+    '42001': 'adams',
+    '42003': 'allegheny',
+    '42005': 'armstrong',
+    '42007': 'beaver',
+    '42009': 'bedford',
+    '42011': 'berks',
+    '42013': 'blair',
+    '42015': 'bradford',
+    '42017': 'bucks',
+    '42019': 'butler',
+    '42021': 'cambria',
+    '42023': 'cameron',
+    '42025': 'carbon',
+    '42027': 'centre',
+    '42029': 'chester',
+    '42031': 'clarion',
+    '42033': 'clearfield',
+    '42035': 'clinton',
+    '42037': 'columbia',
+    '42039': 'crawford',
+    '42041': 'cumberland',
+    '42043': 'dauphin',
+    '42045': 'delaware',
+    '42047': 'elk',
+    '42049': 'erie',
+    '42051': 'fayette',
+    '42053': 'forest',
+    '42055': 'franklin',
+    '42057': 'fulton',
+    '42059': 'greene',
+    '42061': 'huntingdon',
+    '42063': 'indiana',
+    '42065': 'jefferson',
+    '42067': 'juniata',
+    '42069': 'lackawanna',
+    '42071': 'lancaster',
+    '42073': 'lawrence',
+    '42075': 'lebanon',
+    '42077': 'lehigh',
+    '42079': 'luzerne',
+    '42081': 'lycoming',
+    '42083': 'mckean',
+    '42085': 'mercer',
+    '42087': 'mifflin',
+    '42089': 'monroe',
+    '42091': 'montgomery',
+    '42093': 'montour',
+    '42095': 'northampton',
+    '42097': 'northumberland',
+    '42099': 'perry',
+    '42101': 'philadelphia',
+    '42103': 'pike',
+    '42105': 'potter',
+    '42107': 'schuylkill',
+    '42109': 'snyder',
+    '42111': 'somerset',
+    '42113': 'sullivan',
+    '42115': 'susquehanna',
+    '42117': 'tioga',
+    '42119': 'union',
+    '42121': 'venango',
+    '42123': 'warren',
+    '42125': 'washington',
+    '42127': 'wayne',
+    '42129': 'westmoreland',
+    '42131': 'wyoming',
+    '42133': 'york'
+  };
+  return map[String(fips)] || '';
+}
+
+function countyCentroidFromFips(fips) {
+  const name = fipsToCountyName(fips);
+  return COUNTY_CENTROIDS[name] || null;
+}
+
 async function handleNwsAlerts(env, ctx) {
   const features = [];
 

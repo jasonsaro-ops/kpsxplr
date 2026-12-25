@@ -2170,7 +2170,7 @@ async function fetchOverlays() {
   const urls = CONFIG.sources.overlays || {};
   // Fast overlays (quick JSON) — always on the critical refresh path
   const jobs = [
-    ['power', urls.powerOutages, normalizePowerOutages],
+    ['power', 'worker-only', normalizePowerOutages],
     ['road', urls.roadConditions, normalizeRoadConditions],
     ['winter', urls.winterConditions, normalizeWinterConditions],
     ['events', urls.plannedEvents, normalizePlannedEvents],
@@ -2207,31 +2207,43 @@ async function fetchOverlays() {
 }
 
 function normalizePowerOutages(fc) {
-  const features = fc.features || [];
+  const features = (fc && fc.features) || [];
   return features.map((f, idx) => {
     const p = f.properties || {};
-    const customersOut = Number(p.customers_out) || 0;
-    if (customersOut <= 0) return null; // only active outages
-    const severity = outageSeverity(p.percent_out, customersOut);
-    const c = centroidOfGeometry(f.geometry);
-    if (!c) return null;
-    const util = p.primary_utility || p.utilities || 'Utility';
-    const pct = p.percent_out != null ? `${p.percent_out}%` : '';
-    const etr = p.etr && p.etr !== 'ETR-NULL' ? `ETR ${p.etr}` : 'ETR unknown';
+    const customersOut = Number(p.customers_out || p.customersOut || p.CUSTOMERS_OUT || 0) || 0;
+    if (customersOut <= 0) return null;
+
+    let lat = null, lon = null;
+    if (f.geometry && f.geometry.type === 'Point' && f.geometry.coordinates) {
+      lon = f.geometry.coordinates[0];
+      lat = f.geometry.coordinates[1];
+    } else {
+      const c = centroidOfGeometry(f.geometry);
+      if (c) { lat = c.lat; lon = c.lon; }
+    }
+    if (lat == null || lon == null) return null;
+
+    const pctRaw = p.percent_out != null ? p.percent_out : p.pct;
+    const pct = pctRaw != null && pctRaw !== '' ? `${pctRaw}%` : '';
+    const util = p.primary_utility || p.utilities || p.utility || 'Utility';
+    const etr = p.etr && p.etr !== 'ETR-NULL' ? `ETR ${p.etr}` : '';
+    const muni = p.municipality || p.countyName || p.COUNTY || p.name || '';
+    const severity = p.severity || outageSeverity(pctRaw, customersOut);
+
     return {
-      id: `outage-${p.municipality || idx}`,
+      id: p.eventID || `outage-${muni || idx}`,
       incidentno: '',
-      type: `POWER OUTAGE — ${String(util).toUpperCase()}`,
-      address: `${customersOut} customers out${pct ? ` (${pct})` : ''}`,
-      municipality: p.municipality || '',
+      type: `POWER OUTAGE — ${String(util).toUpperCase()}`.slice(0, 80),
+      address: `${customersOut.toLocaleString()} customers out${pct ? ` (${pct})` : ''}`,
+      municipality: muni,
+      county: String(muni || '').toLowerCase().replace(/\s+county$/, ''),
       station: '',
-      dispatched: p.last_updated ? formatMaybeDate(p.last_updated) : '',
-      description: `${etr}${p.customers_out_is_estimate ? ' · estimate' : ''}`,
+      dispatched: p.last_updated || p.last_updated || '',
+      description: [etr, p.source ? `source: ${p.source}` : ''].filter(Boolean).join(' · '),
       cat: 'outage',
       severity,
-      lat: c.lat,
-      lon: c.lon,
-      geometry: f.geometry,
+      lat, lon,
+      geometry: f.geometry && f.geometry.type !== 'Point' ? f.geometry : null,
       source: 'outage',
       _sortKey: toSortKey(p.last_updated) || Date.now()
     };

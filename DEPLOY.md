@@ -202,3 +202,17 @@ bash
 - **OpenFEMA `IpawsArchivedAlerts`** — public historical/recent CAP; used as a supplement (not a substitute for the live All-Hazards feed)
 
 UI filter chip: **IPAWS/NWS**
+
+
+---
+
+## Statewide power outages (v0.8)
+
+| Source | Access | Role |
+|--------|--------|------|
+| **MassOutage.com** `/api/v1/live/map` | Free, no key | **Primary** — PA county customers-out → `/overlay/power` |
+| **PowerOutage.us** API v2 | Key via info@poweroutage.com | Optional — set Worker secret `POWEROUTAGE_API_KEY` |
+| PEMA ArcGIS county/muni layers | Token required (as of late 2026) | Not used until public again |
+| **PJM** | GridStatus/API | Transmission/equipment outages — **not** residential meters |
+
+Pins are placed at **county centroids** (MassOutage is county-aggregated). Filter chip: **Outage**.
