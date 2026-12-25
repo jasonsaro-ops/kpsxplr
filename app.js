@@ -594,7 +594,7 @@ async function fetchMultiCountyIncidents() {
   const base = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
   if (!base) return null;
 
-  const ids = CONFIG.liveCounties || ['montgomery', 'chester', 'york'];
+  const ids = CONFIG.liveCounties || ['montgomery', 'chester', 'york', 'lancaster', 'adams'];
   const results = await Promise.all(ids.map((id) => fetchCountyFromWorker(id)));
   let combined = [];
   let any = false;
@@ -2163,7 +2163,9 @@ async function fetchOverlays() {
     ['wazeJams', urls.wazeJams, normalizeWazeJams],
     // Statewide 511PA (Worker needs PA511_API_KEY secret) — no upstream URL required
     ['511', 'worker-only', normalizeRoadConditions],
-    ['turnpike', 'worker-only', normalizeRoadConditions]
+    ['turnpike', 'worker-only', normalizeTurnpike],
+    ['crimewatch', 'worker-only', normalizePressReports],
+    ['pirr', 'worker-only', normalizePressReports]
   ];
 
   const results = await Promise.allSettled(
@@ -2219,6 +2221,57 @@ function normalizePowerOutages(fc) {
       _sortKey: toSortKey(p.last_updated) || Date.now()
     };
   }).filter(Boolean);
+}
+
+
+function normalizePressReports(geojson) {
+  const features = (geojson && geojson.features) || [];
+  return features.map((f, i) => {
+    const p = f.properties || {};
+    const coords = f.geometry && f.geometry.coordinates;
+    if (!coords) return null;
+    const [lon, lat] = coords;
+    if (lat == null || lon == null) return null;
+    const src = (p.source || '').toLowerCase();
+    const cat = src.includes('pirr') || src.includes('psp')
+      ? 'pirr'
+      : src.includes('crimewatch')
+        ? 'crimewatch'
+        : (p.category || 'crimewatch');
+    const prefix = cat === 'pirr' ? 'PSP' : 'CW';
+    return {
+      id: `${cat}-${p.eventID || p.id || i}`,
+      incidentno: p.eventID ? String(p.eventID) : '',
+      type: `${prefix} — ${(p.title || p.description || 'Press report').slice(0, 80)}`,
+      address: p.location || p.address || p.agency || '',
+      municipality: p.municipality || p.agency || p.countyName || '',
+      station: '',
+      dispatched: p.date || p.lastUpdate || '',
+      description: p.description || p.title || '',
+      cat,
+      severity: p.severity || 'info',
+      lat,
+      lon,
+      county: (p.countyName || p.county || '').toLowerCase().replace(/\s+county$/, ''),
+      geometry: null,
+      source: cat,
+      url: p.url || '',
+      _approx: !!p._approx,
+      _sortKey: toSortKey(p.date || p.lastUpdate) || Date.now()
+    };
+  }).filter(Boolean);
+}
+
+
+function normalizeTurnpike(fc) {
+  const items = normalizeRoadConditions(fc) || [];
+  return items.map((it) => ({
+    ...it,
+    id: String(it.id || '').replace(/^road511-/, 'turnpike-'),
+    cat: 'turnpike',
+    source: 'turnpike',
+    type: String(it.type || '').replace(/^511 /, 'TURNPIKE ')
+  }));
 }
 
 function normalizeRoadConditions(fc) {
@@ -2661,7 +2714,8 @@ function tickerClassFor(cat) {
   if (cat === 'fire') return 'tk-fire';
   if (cat === 'ems') return 'tk-ems';
   if (cat === 'traffic') return 'tk-traffic';
-  if (cat === 'road511') return 'tk-road511';
+  if (cat === 'road511' || cat === 'turnpike') return 'tk-road511';
+  if (cat === 'crimewatch' || cat === 'pirr') return 'tk-traffic';
   if (cat === 'winter') return 'tk-winter';
   if (cat === 'planned') return 'tk-planned';
   if (cat === 'waze') return 'tk-waze';
@@ -2920,6 +2974,9 @@ function categoryPriority(cat) {
     case 'ems': return 2;
     case 'traffic': return 3;
     case 'road511': return 4;
+    case 'crimewatch': return 5;
+    case 'pirr': return 5;
+    case 'turnpike': return 4;
     case 'outage': return 5;
     case 'winter': return 6;
     case 'planned': return 7;

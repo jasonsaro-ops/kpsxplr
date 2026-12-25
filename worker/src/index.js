@@ -206,6 +206,8 @@ export default {
             '/overlay/wazeJams',
             '/overlay/511',
             '/overlay/turnpike',
+            '/overlay/crimewatch',
+            '/overlay/pirr',
             '/511/events',
             '/oos',
             '/incidents',
@@ -295,10 +297,14 @@ export default {
       const key = path.slice('overlay/'.length).toLowerCase();
       if (key === '511') return handlePa511(env, ctx, url);
       if (key === 'turnpike') return handleTurnpike(env, ctx);
+      if (key === 'crimewatch') return handleCrimewatch(env, ctx);
+      if (key === 'pirr') return handlePirr(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
-          { error: `Unknown overlay: ${key}. Available: ${Object.keys(OVERLAY_URLS).join(', ')}, 511` },
+          {
+            error: `Unknown overlay: ${key}. Available: ${Object.keys(OVERLAY_URLS).join(', ')}, 511, turnpike, crimewatch, pirr`
+          },
           404,
           env
         );
@@ -927,6 +933,302 @@ function parseAdamsCalls(data) {
  * PA Turnpike travel advisories page → GeoJSON points (geocoded from free text).
  * Source: https://www.paturnpike.com/traveling/travel-advisories
  */
+
+/**
+ * Crimewatch PA — scrape statewide incident list, geocode by address or county centroid.
+ * These are press blotters / agency posts (not live CAD). Pins are approximate.
+ * Source: https://crimewatch.net/us/pa/incidents
+ */
+async function handleCrimewatch(env, ctx) {
+  try {
+    const res = await fetch('https://crimewatch.net/us/pa/incidents', {
+      headers: {
+        'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+        Accept: 'text/html'
+      }
+    });
+    if (!res.ok) throw new Error('Crimewatch ' + res.status);
+    const html = await res.text();
+    const items = parseCrimewatchList(html);
+
+    // Enrich a few detail pages for street addresses (cap to stay within CPU limits)
+    const toEnrich = items.slice(0, 8);
+    await Promise.all(
+      toEnrich.map(async (it) => {
+        try {
+          const r = await fetch(it.url, {
+            headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+          });
+          if (!r.ok) return;
+          const page = await r.text();
+          const addr = extractCrimewatchAddress(page);
+          if (addr) {
+            it.address = addr;
+            it.location = addr;
+          }
+        } catch (_) {}
+      })
+    );
+
+    const asInc = items.map((it, i) =>
+      normalizeIncident({
+        id: it.id || `cw-${i}`,
+        county: it.county,
+        type: 'crimewatch',
+        nature: it.title,
+        location: it.location || it.address || it.agency.replace(/-/g, ' '),
+        municipality: it.agency.replace(/-/g, ' '),
+        station: '',
+        dispatched: it.date || null,
+        lat: null,
+        lon: null,
+        source: 'crimewatch'
+      })
+    );
+
+    // Geocode in small batches; fall back to county centroid
+    await geocodeIncidents(asInc, { lat: 40.5, lon: -77.5 }, 20, 'dauphin');
+    for (let i = 0; i < asInc.length; i++) {
+      if (asInc[i].lat == null) {
+        const c = COUNTY_CENTROIDS[items[i].county];
+        if (c) applyCentroid(asInc[i], c);
+      }
+    }
+
+    const features = asInc
+      .filter((inc) => inc.lat != null && inc.lon != null)
+      .map((inc, i) => {
+        const it = items[i] || {};
+        return {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [inc.lon, inc.lat] },
+          properties: {
+            eventID: inc.id,
+            eventType: 'crimewatch',
+            category: 'crimewatch',
+            title: it.title || inc.nature,
+            description: it.title || '',
+            location: inc.location,
+            address: it.address || inc.location,
+            agency: it.agency,
+            countyName: it.county,
+            county: it.county,
+            date: it.date || '',
+            url: it.url,
+            source: 'crimewatch',
+            _approx: !!inc._approx
+          }
+        };
+      });
+
+    return json(
+      {
+        type: 'FeatureCollection',
+        attribution: 'Crimewatch.net (agency press posts — not live CAD)',
+        note: 'Pins use street address when found, otherwise county centroid',
+        count: features.length,
+        features
+      },
+      200,
+      env,
+      600
+    );
+  } catch (err) {
+    return json({ error: String(err.message || err) }, 502, env);
+  }
+}
+
+function parseCrimewatchList(html) {
+  const items = [];
+  const seen = new Set();
+  const re =
+    /href="(\/us\/pa\/([a-z0-9-]+)\/([a-z0-9-]+)\/(\d+)\/incidents\/([a-z0-9-]+))"/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const path = m[1];
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const county = m[2];
+    const agency = m[3];
+    const agencyId = m[4];
+    const slug = m[5];
+    // Find title near this href
+    const idx = m.index;
+    const window = html.slice(Math.max(0, idx - 50), idx + 400);
+    let title = slug.replace(/-/g, ' ');
+    const tMatch = window.match(/>([^<]{10,120})</);
+    if (tMatch) {
+      const cand = tMatch[1].trim();
+      if (cand && !/subscribe|login|sign/i.test(cand)) title = cand;
+    }
+    items.push({
+      id: `cw-${agencyId}-${slug}`.slice(0, 80),
+      county,
+      agency,
+      title,
+      slug,
+      url: 'https://crimewatch.net' + path,
+      location: `${agency.replace(/-/g, ' ')}, ${county} County, Pennsylvania`,
+      address: '',
+      date: ''
+    });
+    if (items.length >= 25) break;
+  }
+  return items;
+}
+
+function extractCrimewatchAddress(pageHtml) {
+  const clean = pageHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  const text = clean.replace(/<[^>]+>/g, '\n');
+  // Prefer "N block of Street, City, PA ZIP"
+  const block = text.match(
+    /(\d+\s+block of\s+[A-Za-z0-9 .'-]+,\s*[A-Za-z .'-]+,\s*PA\s*\d{5})/i
+  );
+  if (block) return block[1].replace(/\s+/g, ' ').trim();
+  const street = text.match(
+    /(\d+\s+[A-Za-z0-9 .'-]+\s(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Blvd|Pike|Hwy|Highway)[.,]?\s*[A-Za-z .'-]*,\s*PA\s*\d{5})/i
+  );
+  if (street) return street[1].replace(/\s+/g, ' ').trim();
+  return '';
+}
+
+/**
+ * PSP Public Information Release Reports — best-effort scrape of the listing page.
+ * Coveo search API requires a rotating token; static scrape is limited.
+ * We pull any linked report titles and place at county centroid when county is known.
+ */
+async function handlePirr(env, ctx) {
+  try {
+    const res = await fetch(
+      'https://www.pa.gov/agencies/psp/resources/public-information-release-reports',
+      {
+        headers: {
+          'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+          Accept: 'text/html'
+        }
+      }
+    );
+    if (!res.ok) throw new Error('PSP PIRR page ' + res.status);
+    const html = await res.text();
+
+    // Try to find result cards if server-rendered; often empty (client-side Coveo).
+    const items = parsePirrHtml(html);
+
+    if (!items.length) {
+      return json(
+        {
+          type: 'FeatureCollection',
+          attribution: 'Pennsylvania State Police PIRR',
+          note:
+            'PIRR results load via Coveo (client-side). No static list available to scrape. Open the official page for reports.',
+          official:
+            'https://www.pa.gov/agencies/psp/resources/public-information-release-reports',
+          count: 0,
+          features: []
+        },
+        200,
+        env,
+        900
+      );
+    }
+
+    const asInc = items.map((it, i) =>
+      normalizeIncident({
+        id: it.id || `pirr-${i}`,
+        county: it.county || '',
+        type: 'pirr',
+        nature: it.title,
+        location: it.location,
+        municipality: it.station || '',
+        station: it.station || '',
+        dispatched: it.date || null,
+        lat: null,
+        lon: null,
+        source: 'psp-pirr'
+      })
+    );
+    await geocodeIncidents(asInc, { lat: 40.5, lon: -77.5 }, 15, 'dauphin');
+    for (let i = 0; i < asInc.length; i++) {
+      if (asInc[i].lat == null && items[i].county && COUNTY_CENTROIDS[items[i].county]) {
+        applyCentroid(asInc[i], COUNTY_CENTROIDS[items[i].county]);
+      }
+    }
+
+    const features = asInc
+      .filter((inc) => inc.lat != null)
+      .map((inc, i) => {
+        const it = items[i] || {};
+        return {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [inc.lon, inc.lat] },
+          properties: {
+            eventID: inc.id,
+            eventType: 'pirr',
+            category: 'pirr',
+            title: it.title || inc.nature,
+            description: it.title || '',
+            location: inc.location,
+            countyName: it.county,
+            county: it.county,
+            station: it.station,
+            date: it.date || '',
+            url: it.url || '',
+            source: 'psp-pirr',
+            _approx: !!inc._approx
+          }
+        };
+      });
+
+    return json(
+      {
+        type: 'FeatureCollection',
+        attribution: 'Pennsylvania State Police PIRR',
+        count: features.length,
+        features
+      },
+      200,
+      env,
+      900
+    );
+  } catch (err) {
+    return json({ error: String(err.message || err) }, 502, env);
+  }
+}
+
+function parsePirrHtml(html) {
+  const items = [];
+  const seen = new Set();
+  // Match common result link patterns if any are SSR'd
+  const re = /href="([^"]+(?:pirr|public-information|release)[^"]*)"[^>]*>([^<]{15,160})/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const url = m[1].startsWith('http') ? m[1] : 'https://www.pa.gov' + m[1];
+    const title = m[2].replace(/\s+/g, ' ').trim();
+    if (seen.has(url) || /public-information-release-reports\/?$/i.test(url)) continue;
+    if (/subscribe|login|search|facet/i.test(title)) continue;
+    seen.add(url);
+    // Try county name in title
+    let county = '';
+    const cm = title.match(
+      /\b(Adams|Allegheny|Armstrong|Beaver|Bedford|Berks|Blair|Bradford|Bucks|Butler|Cambria|Cameron|Carbon|Centre|Chester|Clarion|Clearfield|Clinton|Columbia|Crawford|Cumberland|Dauphin|Delaware|Elk|Erie|Fayette|Forest|Franklin|Fulton|Greene|Huntingdon|Indiana|Jefferson|Juniata|Lackawanna|Lancaster|Lawrence|Lebanon|Lehigh|Luzerne|Lycoming|McKean|Mercer|Mifflin|Monroe|Montgomery|Montour|Northampton|Northumberland|Perry|Philadelphia|Pike|Potter|Schuylkill|Snyder|Somerset|Sullivan|Susquehanna|Tioga|Union|Venango|Warren|Washington|Wayne|Westmoreland|Wyoming|York)\b/i
+    );
+    if (cm) county = cm[1].toLowerCase();
+    items.push({
+      id: 'pirr-' + items.length,
+      title,
+      url,
+      county,
+      station: '',
+      location: county ? county + ' County, Pennsylvania' : 'Pennsylvania',
+      date: ''
+    });
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
 async function handleTurnpike(env, ctx) {
   try {
     const res = await fetch('https://www.paturnpike.com/traveling/travel-advisories', {
