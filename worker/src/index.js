@@ -11,6 +11,9 @@
  *   /geocode?q=          → Photon OSM geocode (PA bias)
  *   /montco/*            → Montco-specific relays (rss, oos, incidents, units, cadmap)
  *   /overlay/power       → PA county power outage layer (PEMA-derived public FS)
+ *   /overlay/road        → Montco 511 / RCRS road conditions (GeoJSON, CORS)
+ *   /overlay/winter      → Montco winter road conditions (GeoJSON, CORS)
+ *   /overlay/planned     → Montco planned events (GeoJSON, CORS)
  */
 
 const MONTCO = {
@@ -20,6 +23,17 @@ const MONTCO = {
   units: 'https://webapp07.montcopa.org/eoc/cadinfo/livecad-incidents.asp',
   cadmap:
     'https://gis.montcopa.org/arcgis/rest/services/Hosted/Montgomery_County_Active_CAD_Incidents_View/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson'
+};
+
+const OVERLAY_URLS = {
+  power:
+    'https://services2.arcgis.com/xtuWQvb2YQnp0z3F/ArcGIS/rest/services/Pennsylvania_County_Power_Outage_Status/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson',
+  // Montco open-data mirror of PennDOT RCRS (Montgomery County scope only)
+  road: 'https://gis.montcopa.org/opendata/data/road-conditions.geojson',
+  winter: 'https://gis.montcopa.org/opendata/data/winter-conditions.geojson',
+  planned: 'https://gis.montcopa.org/opendata/data/planned-events.geojson',
+  // alias used by app.js fetchOverlays key
+  events: 'https://gis.montcopa.org/opendata/data/planned-events.geojson'
 };
 
 const COUNTY_FEEDS = {
@@ -36,30 +50,30 @@ const COUNTY_FEEDS = {
     name: 'Chester County',
     type: 'html',
     hasGeometry: false,
-    list: 'https://webcad.chesco.org/WebCad/webcad.asp'
+    list: 'https://webcad.chesco.org/WebCad/webcad.asp',
+    geocodeBias: { lat: 39.97, lon: -75.75 }
   },
   york: {
     id: 'york',
     name: 'York County',
     type: 'html',
     hasGeometry: false,
-    list: 'https://ycdes.org/webcad/default.aspx'
+    list: 'https://ycdes.org/webcad/default.aspx',
+    geocodeBias: { lat: 39.92, lon: -76.72 }
   }
-  // Additional counties (Bucks, Lancaster, Cumberland, Dauphin, etc.)
-  // will be added as public endpoints are confirmed and parsers written.
 };
 
 const CACHE_SECONDS = {
   county: 90,
   pema: 1800,
   geocode: 86400,
-  montco: 60
+  montco: 60,
+  overlay: 120
 };
 
 const PEMA_DAILY_INDEX =
   'https://www.pa.gov/agencies/pema/resources/daily-operations-reports';
 
-// Approximate county centroids for jump-to (lon, lat)
 const COUNTY_CENTROIDS = {
   adams: [-77.29, 39.87],
   allegheny: [-79.98, 40.44],
@@ -156,9 +170,15 @@ export default {
             '/montco/incidents',
             '/montco/units',
             '/montco/cadmap',
-            '/overlay/power'
+            '/overlay/power',
+            '/overlay/road',
+            '/overlay/winter',
+            '/overlay/planned'
           ],
-          liveCounties: Object.keys(COUNTY_FEEDS)
+          liveCounties: Object.keys(COUNTY_FEEDS),
+          notes: {
+            road: 'Montgomery County RCRS mirror only (statewide PennDOT feed requires credentials)'
+          }
         },
         200,
         env
@@ -181,7 +201,9 @@ export default {
       const feed = COUNTY_FEEDS[id];
       if (!feed) {
         return json(
-          { error: `Unknown or unsupported county: ${id}. Live feeds: ${Object.keys(COUNTY_FEEDS).join(', ')}` },
+          {
+            error: `Unknown or unsupported county: ${id}. Live feeds: ${Object.keys(COUNTY_FEEDS).join(', ')}`
+          },
           404,
           env
         );
@@ -209,8 +231,11 @@ export default {
       const q = url.searchParams.get('q') || '';
       if (!q.trim()) return json({ error: 'geocode requires q' }, 400, env);
       const limit = url.searchParams.get('limit') || '3';
+      const lat = url.searchParams.get('lat') || '40.5';
+      const lon = url.searchParams.get('lon') || '-77.5';
       const photon =
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(q + ', Pennsylvania, USA')}&limit=${encodeURIComponent(limit)}&lat=40.5&lon=-77.5`;
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(q + ', Pennsylvania, USA')}` +
+        `&limit=${encodeURIComponent(limit)}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
       return proxyUpstream(photon, 'application/json; charset=utf-8', CACHE_SECONDS.geocode, env, ctx, url);
     }
 
@@ -229,11 +254,17 @@ export default {
       }
     }
 
-    if (path === 'overlay/power') {
-      // Public PEMA-derived county power outage feature service
-      const powerUrl =
-        'https://services2.arcgis.com/xtuWQvb2YQnp0z3F/ArcGIS/rest/services/Pennsylvania_County_Power_Outage_Status/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson';
-      return proxyUpstream(powerUrl, 'application/geo+json; charset=utf-8', 120, env, ctx, url);
+    if (path.startsWith('overlay/')) {
+      const key = path.slice('overlay/'.length).toLowerCase();
+      const upstream = OVERLAY_URLS[key];
+      if (!upstream) {
+        return json(
+          { error: `Unknown overlay: ${key}. Available: ${Object.keys(OVERLAY_URLS).join(', ')}` },
+          404,
+          env
+        );
+      }
+      return proxyUpstream(upstream, 'application/geo+json; charset=utf-8', CACHE_SECONDS.overlay, env, ctx, url);
     }
 
     return json({ error: 'Unknown route. See /health' }, 404, env);
@@ -243,7 +274,6 @@ export default {
 async function handleCounty(feed, env, ctx) {
   try {
     if (feed.id === 'montgomery') {
-      // Prefer geometry FeatureServer
       const res = await fetch(feed.cadmap, {
         headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
       });
@@ -286,13 +316,15 @@ async function handleCounty(feed, env, ctx) {
       });
       if (!res.ok) throw new Error(`Chester WebCAD ${res.status}`);
       const html = await res.text();
-      const incidents = parseChesterHtml(html);
+      let incidents = parseChesterHtml(html);
+      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.97, lon: -75.75 }, 40);
       return json(
         {
           county: feed.id,
           name: feed.name,
           updated: new Date().toISOString(),
           count: incidents.length,
+          geocoded: incidents.filter((i) => i.lat != null).length,
           incidents
         },
         200,
@@ -307,13 +339,15 @@ async function handleCounty(feed, env, ctx) {
       });
       if (!res.ok) throw new Error(`York WebCAD ${res.status}`);
       const html = await res.text();
-      const incidents = parseYorkHtml(html);
+      let incidents = parseYorkHtml(html);
+      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.92, lon: -76.72 }, 40);
       return json(
         {
           county: feed.id,
           name: feed.name,
           updated: new Date().toISOString(),
           count: incidents.length,
+          geocoded: incidents.filter((i) => i.lat != null).length,
           incidents
         },
         200,
@@ -328,25 +362,68 @@ async function handleCounty(feed, env, ctx) {
   }
 }
 
+/** Geocode incidents missing coordinates via Photon (OSM). Batched. */
+async function geocodeIncidents(incidents, bias, maxGeocode) {
+  const need = incidents.filter((i) => i.lat == null || i.lon == null).slice(0, maxGeocode || 40);
+  if (!need.length) return incidents;
+
+  const lat = bias && bias.lat != null ? bias.lat : 40.5;
+  const lon = bias && bias.lon != null ? bias.lon : -77.5;
+
+  const batchSize = 5;
+  for (let i = 0; i < need.length; i += batchSize) {
+    const batch = need.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (inc) => {
+        const parts = [inc.location, inc.municipality, 'Pennsylvania'].filter(Boolean);
+        const q = parts.join(', ');
+        if (!q || q.length < 5) return;
+        try {
+          const url =
+            `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1` +
+            `&lat=${lat}&lon=${lon}`;
+          const gRes = await fetch(url, {
+            headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+          });
+          if (!gRes.ok) return;
+          const g = await gRes.json();
+          const feat = g.features && g.features[0];
+          if (feat && feat.geometry && feat.geometry.coordinates) {
+            inc.lon = feat.geometry.coordinates[0];
+            inc.lat = feat.geometry.coordinates[1];
+          }
+        } catch (_) {}
+      })
+    );
+  }
+  return incidents;
+}
+
 function parseChesterHtml(html) {
   const incidents = [];
-  // Rows look like: <tr>...<td>F26069143</td><td>BUILDING</td><td>ENTERPRISE DR & PAOLI PIKE</td><td>East Goshen Township</td><td>12-13-2026 17:07:03</td><td>56</td>
+  // Flexible cell match — live page may include whitespace/newlines inside cells
   const rowRe =
-    /<tr[^>]*>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]*)<\/td>/gi;
+    /<tr[^>]*>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/gi;
+  const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
   let m;
   while ((m = rowRe.exec(html)) !== null) {
-    const [, id, nature, location, mun, dispatched, station] = m;
-    if (/incident\s*no/i.test(id)) continue;
+    const id = strip(m[1]);
+    const nature = strip(m[2]);
+    const location = strip(m[3]);
+    const mun = strip(m[4]);
+    const dispatched = strip(m[5]);
+    const station = strip(m[6]);
+    if (/incident\s*no/i.test(id) || !id) continue;
     incidents.push(
       normalizeIncident({
-        id: id.trim(),
+        id,
         county: 'chester',
         type: guessCategory(nature),
-        nature: nature.trim(),
-        location: location.trim(),
-        municipality: mun.trim(),
-        station: (station || '').trim(),
-        dispatched: dispatched.trim(),
+        nature,
+        location,
+        municipality: mun,
+        station,
+        dispatched,
         lat: null,
         lon: null,
         source: 'chester-webcad'
@@ -358,8 +435,6 @@ function parseChesterHtml(html) {
 
 function parseYorkHtml(html) {
   const incidents = [];
-  // York table: Incident Type | Dispatch Time | Box No. | Incident Type | Street | Cross Street | Nearest Intersection | Location
-  // Simpler approach: pull data rows after Active Incidents
   const tableMatch = html.match(/Active Incidents[\s\S]*?<table[\s\S]*?<\/table>/i);
   const block = tableMatch ? tableMatch[0] : html;
   const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
@@ -370,17 +445,20 @@ function parseYorkHtml(html) {
     );
     if (cells.length < 5) continue;
     if (/incident\s*type|dispatch\s*time/i.test(cells[0])) continue;
+    if (/currently no active/i.test(cells[0])) continue;
     const nature = cells[3] || cells[0] || '';
     const street = cells[4] || '';
+    const cross = cells[5] || '';
     const location = cells[7] || cells[6] || '';
     const dispatched = cells[1] || '';
+    const locParts = [street, cross ? `near ${cross}` : '', location].filter(Boolean);
     incidents.push(
       normalizeIncident({
         id: `york-${dispatched}-${street}`.replace(/\s+/g, '_').slice(0, 48),
         county: 'york',
         type: guessCategory(nature + ' ' + cells[0]),
         nature,
-        location: [street, location].filter(Boolean).join(', '),
+        location: locParts.join(', '),
         municipality: location,
         station: cells[2] || '',
         dispatched,
@@ -395,9 +473,15 @@ function parseYorkHtml(html) {
 
 function guessCategory(text) {
   const t = (text || '').toLowerCase();
-  if (/\bfire\b|smoke|structure|brush|alarm|explosion|hazmat|gas\s*leak/.test(t)) return 'fire';
-  if (/\bmva\b|vehicle|accident|collision|crash|traffic|disabled|road\s*closure/.test(t)) return 'traffic';
-  if (/\bems\b|medical|cardiac|respiratory|stroke|cva|fall|overdose|injury|seizure|unconscious/.test(t))
+  if (/\bfire\b|smoke|structure|brush|alarm|explosion|hazmat|gas\s*leak|house\b|building\b/.test(t))
+    return 'fire';
+  if (/\bmva\b|vehicle|accident|collision|crash|traffic|disabled|road\s*closure|motorist/.test(t))
+    return 'traffic';
+  if (
+    /\bems\b|medical|cardiac|respiratory|stroke|cva|fall|overdose|injury|seizure|unconscious|syncope|hemorrhag|sick person|emotional/.test(
+      t
+    )
+  )
     return 'ems';
   if (/police|assault|weapon|shooting|robbery|domestic/.test(t)) return 'police';
   return 'other';
@@ -451,14 +535,15 @@ async function handlePema(env, ctx) {
       .replace(/\n{3,}/g, '\n\n');
     const parsed = parsePemaText(cleaned, found);
 
-    const toGeo = parsed.significantEvents.filter((e) => e.lat == null && e.geocodeQuery).slice(0, 8);
+    const toGeo = parsed.significantEvents.filter((e) => e.lat == null && e.geocodeQuery).slice(0, 12);
     await Promise.all(
       toGeo.map(async (ev) => {
         try {
           const q = encodeURIComponent(ev.geocodeQuery + ', Pennsylvania, USA');
-          const gRes = await fetch(`https://photon.komoot.io/api/?q=${q}&limit=1&lat=40.5&lon=-77.5`, {
-            headers: { 'User-Agent': 'KPSXPLR/1.0' }
-          });
+          const gRes = await fetch(
+            `https://photon.komoot.io/api/?q=${q}&limit=1&lat=40.5&lon=-77.5`,
+            { headers: { 'User-Agent': 'KPSXPLR/1.0' } }
+          );
           if (!gRes.ok) return;
           const g = await gRes.json();
           const feat = g.features && g.features[0];
@@ -499,7 +584,6 @@ async function discoverLatestPemaPdf() {
 }
 
 async function inflateZlib(u8) {
-  // Prefer deflate (zlib-wrapped); fall back to raw
   for (const format of ['deflate', 'deflate-raw']) {
     try {
       const ds = new DecompressionStream(format);
@@ -547,13 +631,17 @@ function parsePemaText(text, found) {
   const periodMatch = text.match(/TIME PERIOD:\s*This report covers the period from ([^.]+)\./i);
   const period = periodMatch ? periodMatch[1].trim() : null;
 
-  const crcc = (text.match(/Commonwealth Response Coordination Center \(CRCC\) Status:\s*([^\n]+)/i) || [])[1];
-  const cwwc = (text.match(/Commonwealth Watch and Warning Center \(CWWC\) Status:\s*([^\n]+)/i) || [])[1];
+  const crcc = (text.match(/Commonwealth Response Coordination Center \(CRCC\) Status:\s*([^\n]+)/i) ||
+    [])[1];
+  const cwwc = (text.match(/Commonwealth Watch and Warning Center \(CWWC\) Status:\s*([^\n]+)/i) ||
+    [])[1];
   const power = (text.match(/Power Outage Reports:\s*([^\n]+)/i) || [])[1];
   const roads = (text.match(/Major Road Closures:\s*([^\n]+)/i) || [])[1];
 
   let countyEoc = [];
-  const eocBlock = text.match(/County EOC Activations:\s*([\s\S]*?)(?:Municipal EOC|CAPABILITIES)/i);
+  const eocBlock = text.match(
+    /County EOC Activations:\s*([\s\S]*?)(?:Municipal EOC|CAPABILITIES|SIGNIFICANT)/i
+  );
   if (eocBlock) {
     const body = eocBlock[1].trim();
     if (!/^None\b/i.test(body)) {
@@ -565,35 +653,50 @@ function parsePemaText(text, found) {
   }
 
   const events = [];
-  // Split on OPEN: section — events often start with ALL-CAPS title + County
   const sigIdx = text.search(/SIGNIFICANT EVENTS:/i);
   let sig = sigIdx >= 0 ? text.slice(sigIdx) : text;
-  // Cut at weather discussion / closed section if present
-  sig = sig.split(/CLOSED:|WEATHER|DISASTER DECLARATIONS:/i)[0];
+  sig = sig.split(/CLOSED:|DISASTER DECLARATIONS:/i)[0];
 
-  // Pattern: TITLE  County, MM/DD/YY  narrative...
   const eventRe =
-    /([A-Z][A-Z0-9 \/\(\)\-]{3,80}?)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+County,\s*(\d{1,2}\/\d{1,2}\/\d{2,4})\s+([\s\S]*?)(?=(?:[A-Z][A-Z0-9 \/\(\)\-]{3,80}?\s+[A-Za-z]+(?:\s+[A-Za-z]+)?\s+County,\s*\d{1,2}\/\d{1,2}\/\d{2,4})|$)/g;
+    /([A-Z][A-Z0-9 \/()\-]{3,100}?)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+County,\s*(\d{1,2}\/\d{1,2}\/\d{2,4})\s+([\s\S]*?)(?=(?:[A-Z][A-Z0-9 \/()\-]{3,100}?\s+[A-Za-z]+(?:\s+[A-Za-z]+)?\s+County,\s*\d{1,2}\/\d{1,2}\/\d{2,4})|$)/g;
   let em;
   while ((em = eventRe.exec(sig)) !== null) {
     const title = em[1].replace(/\s+/g, ' ').trim();
     const countyName = em[2].trim();
     const date = em[3].trim();
     const narrative = em[4].replace(/\s+/g, ' ').trim().slice(0, 1200);
-    if (/^OPEN$/i.test(title)) continue;
-    const countyId = countyName.toLowerCase().replace(/\s+/g, '');
-    const category = guessPemaCategory(title + ' ' + narrative);
+    if (/^OPEN$/i.test(title) || /^SIGNIFICANT/i.test(title)) continue;
+    pushPemaEvent(events, found, title, countyName, date, narrative);
+  }
+
+  if (events.length === 0) {
+    const altRe =
+      /([A-Z][A-Z0-9 \/()\-]{3,80}?)\s*[–\-—]\s*([A-Za-z]+(?:\s+[A-Za-z]+)?|Statewide),?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})\s*[–\-—]?\s*([\s\S]*?)(?=(?:[A-Z][A-Z0-9 \/()\-]{3,80}?\s*[–\-—]\s*(?:[A-Za-z]+(?:\s+[A-Za-z]+)?|Statewide))|$)/g;
+    while ((em = altRe.exec(sig)) !== null) {
+      const title = em[1].replace(/\s+/g, ' ').trim();
+      const countyName = em[2].trim();
+      const date = em[3].trim();
+      const narrative = em[4].replace(/\s+/g, ' ').trim().slice(0, 1200);
+      if (/^OPEN$/i.test(title) || /^SIGNIFICANT/i.test(title)) continue;
+      pushPemaEvent(events, found, title, countyName, date, narrative);
+    }
+  }
+
+  if (events.length === 0 && (power || roads)) {
     events.push({
-      id: `pema-${found.mmddyy}-${events.length}-${countyId}`,
-      title,
-      county: countyId,
-      countyName: countyName + ' County',
-      date,
-      narrative,
-      category,
-      lat: null,
-      lon: null,
-      geocodeQuery: `${countyName} County Pennsylvania`,
+      id: `pema-${found.mmddyy}-summary`,
+      title: 'Daily Operations Summary',
+      county: 'statewide',
+      countyName: 'Statewide',
+      date: found.date,
+      narrative: [power && `Power: ${power.trim()}`, roads && `Roads: ${roads.trim()}`]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 800),
+      category: 'other',
+      lat: 40.5,
+      lon: -77.5,
+      geocodeQuery: null,
       source: 'pema-daily',
       pdfUrl: found.url
     });
@@ -616,13 +719,34 @@ function parsePemaText(text, found) {
   };
 }
 
+function pushPemaEvent(events, found, title, countyName, date, narrative) {
+  const countyId =
+    /^statewide$/i.test(countyName) ? 'statewide' : countyName.toLowerCase().replace(/\s+/g, '');
+  const category = guessPemaCategory(title + ' ' + narrative);
+  const centroid = COUNTY_CENTROIDS[countyId];
+  events.push({
+    id: `pema-${found.mmddyy}-${events.length}-${countyId}`,
+    title,
+    county: countyId,
+    countyName: /^statewide$/i.test(countyName) ? 'Statewide' : countyName + ' County',
+    date,
+    narrative,
+    category,
+    lat: centroid ? centroid[1] : null,
+    lon: centroid ? centroid[0] : null,
+    geocodeQuery: /^statewide$/i.test(countyName) ? null : `${countyName} County Pennsylvania`,
+    source: 'pema-daily',
+    pdfUrl: found.url
+  });
+}
+
 function guessPemaCategory(text) {
   const t = (text || '').toLowerCase();
   if (/road closure|lane restriction|interstate|traffic/.test(t)) return 'traffic';
   if (/fire|wildfire|explosion/.test(t)) return 'fire';
   if (/mepa|missing|endangered/.test(t)) return 'other';
   if (/cyber|ransomware/.test(t)) return 'other';
-  if (/weather|flood|storm|snow|ice/.test(t)) return 'winter';
+  if (/weather|flood|storm|snow|ice|adverse/.test(t)) return 'winter';
   if (/power outage|outage/.test(t)) return 'outage';
   if (/hazmat|chemical|spill/.test(t)) return 'fire';
   return 'other';

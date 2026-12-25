@@ -111,3 +111,16 @@ On the map you should see:
   `daily report MMDDYY.pdf` under the official PEMA path.
 - **Cameras:** PennDOT stills/streams not included (access denied).
 - Side-by-side with MONTCOXPLR: keep Montco zoomed on one monitor; this app stays statewide.
+
+---
+
+## Worker overlay routes (v0.1+)
+
+| Route | Source |
+|-------|--------|
+| `/overlay/power` | Statewide PEMA-derived county outages (ArcGIS) |
+| `/overlay/road` | Montco open-data RCRS road conditions (county only) |
+| `/overlay/winter` | Montco winter road conditions |
+| `/overlay/planned` / `/overlay/events` | Montco planned events |
+
+Chester/York CAD rows are geocoded server-side so map pins appear without client-side geocoding.
