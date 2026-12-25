@@ -1542,8 +1542,13 @@ function hashStr(s) {
 // 'incidents'): Worker relay first (if configured), then public CORS proxies.
 function buildCandidateUrls(kind) {
   const urls = [];
-  const workerBase = CONFIG.sources.worker.baseUrl;
-  if (workerBase) urls.push(`${workerBase.replace(/\/+$/, '')}/${kind}`);
+  const workerBase = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
+  if (workerBase) {
+    const base = workerBase.replace(/\/+$/, '');
+    // Prefer /montco/* then legacy short paths the Worker also accepts
+    urls.push(`${base}/montco/${kind}`);
+    urls.push(`${base}/${kind}`);
+  }
 
   const src = CONFIG.sources[kind];
   if (src && Array.isArray(src.corsProxies)) {
@@ -1559,6 +1564,9 @@ function buildUnitCandidateUrls(eid, num) {
   const workerBase = CONFIG.sources.worker.baseUrl;
   if (workerBase) {
     const base = workerBase.replace(/\/+$/, '');
+    urls.push(
+      `${base}/montco/units?eid=${encodeURIComponent(eid)}&num=${encodeURIComponent(num)}`
+    );
     urls.push(
       `${base}/units?eid=${encodeURIComponent(eid)}&num=${encodeURIComponent(num)}`
     );
@@ -1577,19 +1585,50 @@ function buildUnitCandidateUrls(eid, num) {
 // DATA FETCHING — Units Out of Service (OOS)
 // ---------------------------------------------------------------------
 async function refreshOos() {
+  // Side panel: PEMA significant events (replaces Montco Units OOS)
   setSourceStatus('oos', 'connecting');
-  const units = await fetchOos();
-  if (units === null) {
-    // Keep previous list if a transient fetch fails — avoid flashing empty
-    if (!state.oosUnits || state.oosUnits.length === 0) {
+  try {
+    const base = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
+    if (!base) {
       setSourceStatus('oos', 'down');
+      state.oosUnits = [];
+      renderOosList();
+      return;
     }
+    const res = await fetch(base.replace(/\/$/, '') + '/pema', { cache: 'no-store' });
+    if (!res.ok) throw new Error('pema ' + res.status);
+    const data = await res.json();
+    const events = data.significantEvents || [];
+    state.oosUnits = events.map(function (ev) {
+      return {
+        unit: ev.title || 'PEMA',
+        status: String(ev.countyName || ev.county || '').toUpperCase(),
+        detail: [ev.date, (ev.narrative || '').slice(0, 140)].filter(Boolean).join(' · '),
+        _pema: true,
+        id: ev.id
+      };
+    });
+    state.pemaMeta = {
+      reportDate: data.reportDate,
+      status: data.status || {},
+      eventCount: events.length,
+      pdfUrl: data.pdfUrl
+    };
+    var lbl = document.getElementById('lbl-pema');
+    if (lbl) {
+      lbl.textContent = data.reportDate
+        ? ('PEMA ' + data.reportDate + ' · ' + events.length + ' events')
+        : 'PEMA —';
+    }
+    var titleEl = document.querySelector('#oos-panel-title, .oos-panel .panel-head span, .oos-block .panel-title span');
+    if (titleEl) titleEl.textContent = 'PEMA Significant Events';
+    setSourceStatus('oos', 'live');
     renderOosList();
-    return;
+  } catch (err) {
+    console.warn('[kpsxplr] PEMA panel fetch failed', err);
+    if (!state.oosUnits || state.oosUnits.length === 0) setSourceStatus('oos', 'down');
+    renderOosList();
   }
-  state.oosUnits = units;
-  setSourceStatus('oos', 'live');
-  renderOosList();
 }
 
 async function fetchOos() {
@@ -1679,12 +1718,12 @@ function renderOosList() {
   if (!list) return;
 
   if (state.sourceStatus.oos === 'down' && (!state.oosUnits || state.oosUnits.length === 0)) {
-    list.innerHTML = `<div class="oos-empty">OOS FEED UNAVAILABLE</div>`;
+    list.innerHTML = `<div class="oos-empty">PEMA FEED UNAVAILABLE</div>`;
     list.classList.remove('oos-scrolling');
     return;
   }
   if (!state.oosUnits || state.oosUnits.length === 0) {
-    list.innerHTML = `<div class="oos-empty">NO UNITS OUT OF SERVICE</div>`;
+    list.innerHTML = `<div class="oos-empty">NO PEMA SIGNIFICANT EVENTS</div>`;
     list.classList.remove('oos-scrolling');
     return;
   }

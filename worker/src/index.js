@@ -32,8 +32,13 @@ const OVERLAY_URLS = {
   road: 'https://gis.montcopa.org/opendata/data/road-conditions.geojson',
   winter: 'https://gis.montcopa.org/opendata/data/winter-conditions.geojson',
   planned: 'https://gis.montcopa.org/opendata/data/planned-events.geojson',
-  // alias used by app.js fetchOverlays key
-  events: 'https://gis.montcopa.org/opendata/data/planned-events.geojson'
+  events: 'https://gis.montcopa.org/opendata/data/planned-events.geojson',
+  trains:
+    'https://gis.montcopa.org/arcgis/rest/services/Hosted/Montco_SEPTA_Regional_Rail_View/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson',
+  wazeAlerts:
+    'https://gis.montcopa.org/arcgis/rest/services/Hosted/Montgomery_County_Waze_Alerts/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson',
+  wazeJams:
+    'https://gis.montcopa.org/arcgis/rest/services/Hosted/Montgomery_County_Waze_Alerts/FeatureServer/1/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson'
 };
 
 const COUNTY_FEEDS = {
@@ -173,7 +178,13 @@ export default {
             '/overlay/power',
             '/overlay/road',
             '/overlay/winter',
-            '/overlay/planned'
+            '/overlay/planned',
+            '/overlay/trains',
+            '/overlay/wazeAlerts',
+            '/overlay/wazeJams',
+            '/oos',
+            '/incidents',
+            '/rss'
           ],
           liveCounties: Object.keys(COUNTY_FEEDS),
           notes: {
@@ -267,6 +278,22 @@ export default {
       return proxyUpstream(upstream, 'application/geo+json; charset=utf-8', CACHE_SECONDS.overlay, env, ctx, url);
     }
 
+    // Legacy / short paths the frontend still requests
+    if (path === 'oos' || path === 'incidents' || path === 'rss' || path === 'units' || path === 'cadmap') {
+      const key = path;
+      if (key === 'units') {
+        const eid = url.searchParams.get('eid') || '';
+        const num = url.searchParams.get('num') || '';
+        const upstream = `${MONTCO.units}?units=1&eid=${encodeURIComponent(eid)}&num=${encodeURIComponent(num)}`;
+        return proxyUpstream(upstream, 'text/html; charset=utf-8', 30, env, ctx, url);
+      }
+      if (MONTCO[key]) {
+        const ctype =
+          key === 'cadmap' ? 'application/geo+json; charset=utf-8' : 'text/html; charset=utf-8';
+        return proxyUpstream(MONTCO[key], ctype, CACHE_SECONDS.montco, env, ctx, url);
+      }
+    }
+
     return json({ error: 'Unknown route. See /health' }, 404, env);
   }
 };
@@ -317,7 +344,7 @@ async function handleCounty(feed, env, ctx) {
       if (!res.ok) throw new Error(`Chester WebCAD ${res.status}`);
       const html = await res.text();
       let incidents = parseChesterHtml(html);
-      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.97, lon: -75.75 }, 40);
+      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.97, lon: -75.75 }, 40, feed.id);
       return json(
         {
           county: feed.id,
@@ -340,7 +367,7 @@ async function handleCounty(feed, env, ctx) {
       if (!res.ok) throw new Error(`York WebCAD ${res.status}`);
       const html = await res.text();
       let incidents = parseYorkHtml(html);
-      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.92, lon: -76.72 }, 40);
+      incidents = await geocodeIncidents(incidents, feed.geocodeBias || { lat: 39.92, lon: -76.72 }, 40, feed.id);
       return json(
         {
           county: feed.id,
@@ -362,41 +389,94 @@ async function handleCounty(feed, env, ctx) {
   }
 }
 
-/** Geocode incidents missing coordinates via Photon (OSM). Batched. */
-async function geocodeIncidents(incidents, bias, maxGeocode) {
-  const need = incidents.filter((i) => i.lat == null || i.lon == null).slice(0, maxGeocode || 40);
+/**
+ * Geocode incidents missing coordinates.
+ * Order: Photon → Nominatim → county centroid (always places a pin).
+ */
+async function geocodeIncidents(incidents, bias, maxGeocode, countyId) {
+  const need = incidents.filter((i) => i.lat == null || i.lon == null);
   if (!need.length) return incidents;
 
   const lat = bias && bias.lat != null ? bias.lat : 40.5;
   const lon = bias && bias.lon != null ? bias.lon : -77.5;
+  const centroid = COUNTY_CENTROIDS[countyId] || [lon, lat];
+  const toTry = need.slice(0, maxGeocode || 40);
 
-  const batchSize = 5;
-  for (let i = 0; i < need.length; i += batchSize) {
-    const batch = need.slice(i, i + batchSize);
+  const batchSize = 4;
+  for (let i = 0; i < toTry.length; i += batchSize) {
+    const batch = toTry.slice(i, i + batchSize);
     await Promise.all(
       batch.map(async (inc) => {
-        const parts = [inc.location, inc.municipality, 'Pennsylvania'].filter(Boolean);
+        const parts = [inc.location, inc.municipality, 'PA'].filter(Boolean);
         const q = parts.join(', ');
-        if (!q || q.length < 5) return;
-        try {
-          const url =
-            `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1` +
-            `&lat=${lat}&lon=${lon}`;
-          const gRes = await fetch(url, {
-            headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
-          });
-          if (!gRes.ok) return;
-          const g = await gRes.json();
-          const feat = g.features && g.features[0];
-          if (feat && feat.geometry && feat.geometry.coordinates) {
-            inc.lon = feat.geometry.coordinates[0];
-            inc.lat = feat.geometry.coordinates[1];
-          }
-        } catch (_) {}
+        if (q && q.length >= 5) {
+          // Photon
+          try {
+            const u =
+              `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1` +
+              `&lat=${lat}&lon=${lon}`;
+            const gRes = await fetch(u, {
+              headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+            });
+            if (gRes.ok) {
+              const g = await gRes.json();
+              const feat = g.features && g.features[0];
+              if (feat && feat.geometry && feat.geometry.coordinates) {
+                inc.lon = feat.geometry.coordinates[0];
+                inc.lat = feat.geometry.coordinates[1];
+                return;
+              }
+            }
+          } catch (_) {}
+          // Nominatim fallback
+          try {
+            const u =
+              `https://nominatim.openstreetmap.org/search?format=json&limit=1` +
+              `&q=${encodeURIComponent(q + ', Pennsylvania, USA')}`;
+            const gRes = await fetch(u, {
+              headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+            });
+            if (gRes.ok) {
+              const arr = await gRes.json();
+              if (arr && arr[0] && arr[0].lat != null) {
+                inc.lat = Number(arr[0].lat);
+                inc.lon = Number(arr[0].lon);
+                return;
+              }
+            }
+          } catch (_) {}
+        }
+        // Centroid fallback so pins always appear
+        if (inc.lat == null) {
+          // small deterministic jitter so stacked pins separate
+          const h = hashStr(inc.id || inc.location || String(Math.random()));
+          const jlat = ((h % 100) - 50) * 0.002;
+          const jlon = (((h >> 7) % 100) - 50) * 0.002;
+          inc.lat = centroid[1] + jlat;
+          inc.lon = centroid[0] + jlon;
+          inc._approx = true;
+        }
       })
     );
   }
+  // Any remaining (beyond maxGeocode) still get centroid
+  for (const inc of need) {
+    if (inc.lat == null) {
+      const h = hashStr(inc.id || inc.location || 'x');
+      const jlat = ((h % 100) - 50) * 0.002;
+      const jlon = (((h >> 7) % 100) - 50) * 0.002;
+      inc.lat = centroid[1] + jlat;
+      inc.lon = centroid[0] + jlon;
+      inc._approx = true;
+    }
+  }
   return incidents;
+}
+
+function hashStr(s) {
+  let h = 0;
+  for (let i = 0; i < String(s).length; i++) h = ((h << 5) - h + String(s).charCodeAt(i)) | 0;
+  return h >>> 0;
 }
 
 function parseChesterHtml(html) {
