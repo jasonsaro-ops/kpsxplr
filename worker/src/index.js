@@ -528,7 +528,7 @@ async function extractPdfTextAsync(bytes) {
       (async () => {
         const dec = await inflateZlib(u8);
         if (!dec) return;
-        const text = new TextDecoder('latin-1').decode(dec);
+        const text = new TextDecoder('iso-8859-1').decode(dec);
         const strs = text.match(/\((?:\\.|[^\\)])*\)/g) || [];
         if (strs.length) out.push(strs.map((s) => s.slice(1, -1)).join(''));
         const tjs = text.match(/\[([\s\S]*?)\]\s*TJ/g) || [];
