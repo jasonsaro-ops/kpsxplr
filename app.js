@@ -1983,10 +1983,12 @@ function overlayCandidateUrls(key, upstreamUrl) {
   const list = [];
   const workerBase = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
   if (workerBase) {
-    list.push(`${workerBase.replace(/\/+$/, '')}/overlay/${key}`);
+    list.push(workerBase.replace(/\/+$/, '') + '/overlay/' + key);
   }
-  list.push(`https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`);
-  list.push(`https://corsproxy.io/?url=${encodeURIComponent(upstreamUrl)}`);
+  // Worker-only overlays (e.g. statewide 511PA) have no public upstream
+  if (!upstreamUrl || upstreamUrl === 'worker-only') return list;
+  list.push('https://api.allorigins.win/raw?url=' + encodeURIComponent(upstreamUrl));
+  list.push('https://corsproxy.io/?url=' + encodeURIComponent(upstreamUrl));
   list.push(upstreamUrl);
   return list;
 }
@@ -2158,7 +2160,9 @@ async function fetchOverlays() {
     ['events', urls.plannedEvents, normalizePlannedEvents],
     ['trains', urls.trains, normalizeTrains],
     ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
-    ['wazeJams', urls.wazeJams, normalizeWazeJams]
+    ['wazeJams', urls.wazeJams, normalizeWazeJams],
+    // Statewide 511PA (Worker needs PA511_API_KEY secret) — no upstream URL required
+    ['511', 'worker-only', normalizeRoadConditions]
   ];
 
   const results = await Promise.allSettled(

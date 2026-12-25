@@ -182,6 +182,8 @@ export default {
             '/overlay/trains',
             '/overlay/wazeAlerts',
             '/overlay/wazeJams',
+            '/overlay/511',
+            '/511/events',
             '/oos',
             '/incidents',
             '/rss'
@@ -241,13 +243,10 @@ export default {
     if (path === 'geocode') {
       const q = url.searchParams.get('q') || '';
       if (!q.trim()) return json({ error: 'geocode requires q' }, 400, env);
-      const limit = url.searchParams.get('limit') || '3';
+      const limit = Math.min(Number(url.searchParams.get('limit') || 3), 5);
       const lat = url.searchParams.get('lat') || '40.5';
       const lon = url.searchParams.get('lon') || '-77.5';
-      const photon =
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(q + ', Pennsylvania, USA')}` +
-        `&limit=${encodeURIComponent(limit)}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
-      return proxyUpstream(photon, 'application/json; charset=utf-8', CACHE_SECONDS.geocode, env, ctx, url);
+      return handleGeocode(q, limit, lat, lon, env);
     }
 
     if (path.startsWith('montco/')) {
@@ -265,12 +264,17 @@ export default {
       }
     }
 
+    if (path === '511/events' || path === 'overlay/511') {
+      return handlePa511(env, ctx, url);
+    }
+
     if (path.startsWith('overlay/')) {
       const key = path.slice('overlay/'.length).toLowerCase();
+      if (key === '511') return handlePa511(env, ctx, url);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
-          { error: `Unknown overlay: ${key}. Available: ${Object.keys(OVERLAY_URLS).join(', ')}` },
+          { error: `Unknown overlay: ${key}. Available: ${Object.keys(OVERLAY_URLS).join(', ')}, 511` },
           404,
           env
         );
@@ -297,6 +301,149 @@ export default {
     return json({ error: 'Unknown route. See /health' }, 404, env);
   }
 };
+
+
+async function handleGeocode(q, limit, lat, lon, env) {
+  const query = q.includes('Pennsylvania') ? q : q + ', Pennsylvania, USA';
+
+  // Photon
+  try {
+    const u =
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=${limit}` +
+      `&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+    const r = await fetch(u, { headers: { 'User-Agent': 'KPSXPLR/1.0' } });
+    if (r.ok) {
+      const data = await r.json();
+      if (data.features && data.features.length) {
+        return json({ provider: 'photon', ...data }, 200, env, CACHE_SECONDS.geocode);
+      }
+    }
+  } catch (_) {}
+
+  // Nominatim
+  try {
+    const u =
+      `https://nominatim.openstreetmap.org/search?format=json&limit=${limit}` +
+      `&countrycodes=us&q=${encodeURIComponent(query)}`;
+    const r = await fetch(u, { headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' } });
+    if (r.ok) {
+      const arr = await r.json();
+      if (arr && arr.length) {
+        const features = arr.map((a) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [Number(a.lon), Number(a.lat)] },
+          properties: { name: a.display_name, osm_id: a.osm_id }
+        }));
+        return json(
+          { provider: 'nominatim', type: 'FeatureCollection', features },
+          200,
+          env,
+          CACHE_SECONDS.geocode
+        );
+      }
+    }
+  } catch (_) {}
+
+  // Open-Meteo
+  try {
+    const u =
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q.slice(0, 80))}` +
+      `&count=${limit}&language=en&format=json&countryCode=US`;
+    const r = await fetch(u, { headers: { 'User-Agent': 'KPSXPLR/1.0' } });
+    if (r.ok) {
+      const data = await r.json();
+      const results = data.results || [];
+      if (results.length) {
+        const features = results.map((a) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [Number(a.longitude), Number(a.latitude)] },
+          properties: { name: a.name, admin1: a.admin1, country: a.country }
+        }));
+        return json(
+          { provider: 'open-meteo', type: 'FeatureCollection', features },
+          200,
+          env,
+          CACHE_SECONDS.geocode
+        );
+      }
+    }
+  } catch (_) {}
+
+  return json({ provider: 'none', type: 'FeatureCollection', features: [], error: 'no results' }, 200, env, 60);
+}
+
+/**
+ * Optional statewide 511PA traffic events (Infolog platform).
+ * Requires Cloudflare secret/var PA511_API_KEY from https://511pa.com/developers
+ * Route: /overlay/511 or /511/events
+ */
+async function handlePa511(env, ctx, requestUrl) {
+  const key = (env && (env.PA511_API_KEY || env.CLOUDFLARE_PA511_KEY)) || '';
+  if (!key) {
+    return json(
+      {
+        error: 'PA511_API_KEY not configured',
+        how: 'Register a free developer key at https://511pa.com/developers then set Worker secret PA511_API_KEY',
+        endpoint: 'https://www.511pa.com/api/v2/get/event?key=…&format=json'
+      },
+      503,
+      env
+    );
+  }
+  const upstream =
+    `https://www.511pa.com/api/v2/get/event?key=${encodeURIComponent(key)}&format=json`;
+  try {
+    const res = await fetch(upstream, {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      return json({ error: '511PA ' + res.status, body: text.slice(0, 300) }, 502, env);
+    }
+    const raw = await res.json();
+    // Infolog returns an array of events
+    const list = Array.isArray(raw) ? raw : raw.events || raw.Events || raw.d || [];
+    const features = list.map((ev, i) => {
+      const lat = Number(ev.Latitude || ev.latitude || ev.Lat || 0) || null;
+      const lon = Number(ev.Longitude || ev.longitude || ev.Lon || 0) || null;
+      const desc =
+        ev.Description || ev.description || ev.EventDescription || ev.Headline || '511 event';
+      const road = ev.RoadwayName || ev.roadwayName || ev.Road || '';
+      const etype = ev.EventType || ev.eventType || ev.Type || 'incident';
+      return {
+        type: 'Feature',
+        geometry:
+          lat != null && lon != null
+            ? { type: 'Point', coordinates: [lon, lat] }
+            : null,
+        properties: {
+          eventID: ev.ID || ev.Id || ev.id || i,
+          eventType: etype,
+          facility: road,
+          description: desc,
+          severity: ev.Severity || ev.severity || '',
+          countyName: ev.County || ev.county || '',
+          lastUpdate: ev.LastUpdated || ev.lastUpdated || ev.CreateTime || '',
+          direction: ev.DirectionOfTravel || ev.direction || '',
+          source: '511pa'
+        }
+      };
+    });
+    return json(
+      {
+        type: 'FeatureCollection',
+        attribution: '511PA / PennDOT',
+        count: features.length,
+        features
+      },
+      200,
+      env,
+      120
+    );
+  } catch (err) {
+    return json({ error: String(err.message || err) }, 502, env);
+  }
+}
 
 async function handleCounty(feed, env, ctx) {
   try {
@@ -391,7 +538,7 @@ async function handleCounty(feed, env, ctx) {
 
 /**
  * Geocode incidents missing coordinates.
- * Order: Photon → Nominatim → county centroid (always places a pin).
+ * Order: Photon → Nominatim → Open-Meteo → county centroid (always places a pin).
  */
 async function geocodeIncidents(incidents, bias, maxGeocode, countyId) {
   const need = incidents.filter((i) => i.lat == null || i.lon == null);
@@ -402,75 +549,95 @@ async function geocodeIncidents(incidents, bias, maxGeocode, countyId) {
   const centroid = COUNTY_CENTROIDS[countyId] || [lon, lat];
   const toTry = need.slice(0, maxGeocode || 40);
 
-  const batchSize = 4;
+  const batchSize = 3;
   for (let i = 0; i < toTry.length; i += batchSize) {
     const batch = toTry.slice(i, i + batchSize);
-    await Promise.all(
-      batch.map(async (inc) => {
-        const parts = [inc.location, inc.municipality, 'PA'].filter(Boolean);
-        const q = parts.join(', ');
-        if (q && q.length >= 5) {
-          // Photon
-          try {
-            const u =
-              `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1` +
-              `&lat=${lat}&lon=${lon}`;
-            const gRes = await fetch(u, {
-              headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
-            });
-            if (gRes.ok) {
-              const g = await gRes.json();
-              const feat = g.features && g.features[0];
-              if (feat && feat.geometry && feat.geometry.coordinates) {
-                inc.lon = feat.geometry.coordinates[0];
-                inc.lat = feat.geometry.coordinates[1];
-                return;
-              }
-            }
-          } catch (_) {}
-          // Nominatim fallback
-          try {
-            const u =
-              `https://nominatim.openstreetmap.org/search?format=json&limit=1` +
-              `&q=${encodeURIComponent(q + ', Pennsylvania, USA')}`;
-            const gRes = await fetch(u, {
-              headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
-            });
-            if (gRes.ok) {
-              const arr = await gRes.json();
-              if (arr && arr[0] && arr[0].lat != null) {
-                inc.lat = Number(arr[0].lat);
-                inc.lon = Number(arr[0].lon);
-                return;
-              }
-            }
-          } catch (_) {}
-        }
-        // Centroid fallback so pins always appear
-        if (inc.lat == null) {
-          // small deterministic jitter so stacked pins separate
-          const h = hashStr(inc.id || inc.location || String(Math.random()));
-          const jlat = ((h % 100) - 50) * 0.002;
-          const jlon = (((h >> 7) % 100) - 50) * 0.002;
-          inc.lat = centroid[1] + jlat;
-          inc.lon = centroid[0] + jlon;
-          inc._approx = true;
-        }
-      })
-    );
+    await Promise.all(batch.map((inc) => geocodeOne(inc, lat, lon, centroid)));
   }
-  // Any remaining (beyond maxGeocode) still get centroid
   for (const inc of need) {
-    if (inc.lat == null) {
-      const h = hashStr(inc.id || inc.location || 'x');
-      const jlat = ((h % 100) - 50) * 0.002;
-      const jlon = (((h >> 7) % 100) - 50) * 0.002;
-      inc.lat = centroid[1] + jlat;
-      inc.lon = centroid[0] + jlon;
-      inc._approx = true;
-    }
+    if (inc.lat == null) applyCentroid(inc, centroid);
   }
   return incidents;
+}
+
+async function geocodeOne(inc, biasLat, biasLon, centroid) {
+  const parts = [inc.location, inc.municipality, 'Pennsylvania'].filter(Boolean);
+  const q = parts.join(', ');
+  if (!q || q.length < 4) {
+    applyCentroid(inc, centroid);
+    return;
+  }
+
+  // 1) Photon
+  try {
+    const u =
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1` +
+      `&lat=${biasLat}&lon=${biasLon}`;
+    const gRes = await fetch(u, {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (gRes.ok) {
+      const g = await gRes.json();
+      const feat = g.features && g.features[0];
+      if (feat && feat.geometry && feat.geometry.coordinates) {
+        inc.lon = feat.geometry.coordinates[0];
+        inc.lat = feat.geometry.coordinates[1];
+        return;
+      }
+    }
+  } catch (_) {}
+
+  // 2) Nominatim
+  try {
+    const u =
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1` +
+      `&countrycodes=us&q=${encodeURIComponent(q)}`;
+    const gRes = await fetch(u, {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (gRes.ok) {
+      const arr = await gRes.json();
+      if (arr && arr[0] && arr[0].lat != null) {
+        inc.lat = Number(arr[0].lat);
+        inc.lon = Number(arr[0].lon);
+        return;
+      }
+    }
+  } catch (_) {}
+
+  // 3) Open-Meteo geocoding (no key)
+  try {
+    const short = [inc.location, inc.municipality].filter(Boolean).join(', ').slice(0, 80);
+    const u =
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(short)}` +
+      `&count=1&language=en&format=json&countryCode=US`;
+    const gRes = await fetch(u, {
+      headers: { 'User-Agent': 'KPSXPLR/1.0' }
+    });
+    if (gRes.ok) {
+      const g = await gRes.json();
+      const r = g.results && g.results[0];
+      if (r && r.latitude != null) {
+        // Prefer PA results
+        if (!r.admin1 || /pennsylvania|pa/i.test(r.admin1) || r.country_code === 'US') {
+          inc.lat = Number(r.latitude);
+          inc.lon = Number(r.longitude);
+          return;
+        }
+      }
+    }
+  } catch (_) {}
+
+  applyCentroid(inc, centroid);
+}
+
+function applyCentroid(inc, centroid) {
+  const h = hashStr(inc.id || inc.location || 'x');
+  const jlat = ((h % 100) - 50) * 0.002;
+  const jlon = (((h >> 7) % 100) - 50) * 0.002;
+  inc.lat = centroid[1] + jlat;
+  inc.lon = centroid[0] + jlon;
+  inc._approx = true;
 }
 
 function hashStr(s) {

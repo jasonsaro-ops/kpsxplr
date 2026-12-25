@@ -124,3 +124,22 @@ On the map you should see:
 | `/overlay/planned` / `/overlay/events` | Montco planned events |
 
 Chester/York CAD rows are geocoded server-side so map pins appear without client-side geocoding.
+
+
+---
+
+## Optional: statewide 511PA traffic events
+
+511PA uses the Infolog platform (same family as 511NY / FL511). Free developer registration:
+
+1. Open https://511pa.com/developers (or https://www.511pa.com/developers)
+2. Create an account / request an API key
+3. In Cloudflare Worker → Settings → Variables → add secret **`PA511_API_KEY`** = your key  
+   (or: `wrangler secret put PA511_API_KEY`)
+4. Worker route: `GET /overlay/511` (or `/511/events`) returns a GeoJSON FeatureCollection
+5. Dashboard already requests `overlay/511` and maps it through the road-conditions normalizer
+
+Without the key the route returns HTTP 503 with setup instructions (map still works via Montco Waze / road layers).
+
+Official alternate (requires PennDOT RCRS approval you already were denied):  
+`https://eventsdata.dot.pa.gov/liveEvents`
