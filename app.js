@@ -55,7 +55,7 @@ const CONFIG = {
       baseUrl: 'https://kpsxplr.jasonsaro.workers.dev'  // live Worker
     },
   // Multi-county live feeds (Worker routes). Order = poll order.
-  liveCounties: ['montgomery', 'chester', 'york', 'lancaster', 'adams'],
+  liveCounties: ['montgomery', 'chester', 'york', 'lancaster', 'adams', 'pike'],
   countiesGeoJson: 'pa-counties.geojson',
   // Approximate zoom when jumping to a county
   countyZoom: 10,
@@ -212,12 +212,13 @@ document.addEventListener('DOMContentLoaded', () => {
   initResetView();
   initAudioToggle();
   initCrestRefresh();
-  loadCountyPolygons().then(() => {
-    refreshAll();
-  });
+  // Fast path: paint CAD immediately; polygons + heavy overlays load in parallel
+  refreshAll();
+  loadCountyPolygons().catch((e) => console.warn('[kpsxplr] counties geojson', e));
   refreshOos();
   setInterval(refreshAll, CONFIG.refreshIntervalMs);
-  setInterval(refreshOos, CONFIG.refreshIntervalMs);
+  // PEMA/OOS less often than CAD
+  setInterval(refreshOos, Math.max(CONFIG.refreshIntervalMs * 2, 180000));
   setInterval(resortFeedList, CONFIG.feedResortMs || 30000);
 
   // Re-render OOS when crossing the half-monitor ↔ full-screen breakpoint so
@@ -396,7 +397,7 @@ function updateAudioToggleUI() {
 // COUNTY POLYGONS + JUMP / FILTER
 // ---------------------------------------------------------------------
 const COUNTY_NAME_TO_ID = {
-  'montgomery': 'montgomery', 'chester': 'chester', 'york': 'york', 'lancaster': 'lancaster', 'adams': 'adams',
+  'montgomery': 'montgomery', 'chester': 'chester', 'york': 'york', 'lancaster': 'lancaster', 'adams': 'adams', 'pike': 'pike',
   'bucks': 'bucks', 'lancaster': 'lancaster', 'cumberland': 'cumberland',
   'dauphin': 'dauphin', 'lebanon': 'lebanon', 'adams': 'adams',
   'philadelphia': 'philadelphia', 'delaware': 'delaware', 'berks': 'berks',
@@ -594,7 +595,7 @@ async function fetchMultiCountyIncidents() {
   const base = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
   if (!base) return null;
 
-  const ids = CONFIG.liveCounties || ['montgomery', 'chester', 'york', 'lancaster', 'adams'];
+  const ids = CONFIG.liveCounties || ['montgomery', 'chester', 'york', 'lancaster', 'adams', 'pike'];
   const results = await Promise.all(ids.map((id) => fetchCountyFromWorker(id)));
   let combined = [];
   let any = false;
@@ -2017,41 +2018,32 @@ function normalizeTrains(geojson) {
   const features = (geojson && geojson.features) || [];
   return features.map((f, idx) => {
     const p = f.properties || {};
-    const g = f.geometry;
-    let lat = p.lat != null ? parseFloat(p.lat) : null;
-    let lon = p.lon != null ? parseFloat(p.lon) : null;
-    if ((lat == null || lon == null || isNaN(lat) || isNaN(lon)) && g && g.type === 'Point' && Array.isArray(g.coordinates)) {
-      lon = g.coordinates[0];
-      lat = g.coordinates[1];
+    let lat = null, lon = null;
+    if (f.geometry && f.geometry.type === 'Point' && f.geometry.coordinates) {
+      lon = f.geometry.coordinates[0];
+      lat = f.geometry.coordinates[1];
+    } else {
+      const c = centroidOfGeometry(f.geometry);
+      if (c) { lat = c.lat; lon = c.lon; }
     }
-    if (lat == null || lon == null || isNaN(lat) || isNaN(lon)) return null;
-    const trainno = p.trainno != null ? String(p.trainno) : '';
-    const line = p.line || '';
-    const dest = p.dest || '';
-    const sourceStop = p.source || p.currentstop || '';
-    const next = p.nextstop || '';
-    const late = p.late != null ? Number(p.late) : 0;
-    const lateLabel = late > 0 ? `${late} MIN LATE` : 'ON TIME';
-    const track = p.track ? `Track ${p.track}` : '';
+    if (lat == null || lon == null) return null;
+    const op = p.operator || p.facility || 'Rail';
+    const title = p.title || p.description || p.facility || 'Train';
     return {
-      id: `train-${trainno || idx}-${p.objectid || idx}`,
-      incidentno: trainno ? `TRAIN ${trainno}` : '',
-      type: late > 0 ? `REGIONAL RAIL · ${lateLabel}` : 'REGIONAL RAIL · ON TIME',
-      address: `${line}${dest ? ' → ' + dest : ''}`.trim() || 'Regional Rail',
-      municipality: sourceStop ? `At ${sourceStop}` : (next ? `Next: ${next}` : ''),
-      station: track,
+      id: p.eventID ? String(p.eventID) : `train-${idx}`,
+      incidentno: '',
+      type: String(title).slice(0, 100),
+      address: p.currentstop || p.nextstop || p.facility || '',
+      municipality: p.facility || op,
+      station: p.nextstop || '',
       dispatched: '',
-      description: [
-        next ? `Next stop: ${next}` : '',
-        late > 0 ? `${late} min late` : 'On time',
-        p.service || ''
-      ].filter(Boolean).join(' · '),
+      description: p.description || '',
       cat: 'train',
-      lat,
-      lon,
-      source: 'train',
-      _sortKey: p.updated_dt || Date.now(),
-      lateMinutes: late
+      severity: Number(p.late) > 0 ? 'late' : 'ok',
+      lat, lon,
+      geometry: null,
+      source: p.source || 'train',
+      _sortKey: Date.now()
     };
   }).filter(Boolean);
 }
@@ -2151,22 +2143,44 @@ function normalizeWazeJams(geojson) {
 }
 
 
+
+async function fetchSlowOverlays() {
+  const jobs = [
+    ['turnpike', 'worker-only', normalizeTurnpike],
+    ['crimewatch', 'worker-only', normalizePressReports],
+    ['pirr', 'worker-only', normalizePressReports],
+  ];
+  const results = await Promise.allSettled(
+    jobs.map(([key, upstream]) => fetchJsonOverlay(key, upstream))
+  );
+  const items = [];
+  results.forEach((result, i) => {
+    if (result.status !== 'fulfilled' || !result.value) return;
+    try {
+      const normalized = jobs[i][2](result.value);
+      items.push(...normalized);
+    } catch (err) {
+      console.warn('[kpsxplr] slow overlay failed:', jobs[i][0], err);
+    }
+  });
+  return items;
+}
+
 async function fetchOverlays() {
   const urls = CONFIG.sources.overlays || {};
+  // Fast overlays (quick JSON) — always on the critical refresh path
   const jobs = [
     ['power', urls.powerOutages, normalizePowerOutages],
     ['road', urls.roadConditions, normalizeRoadConditions],
     ['winter', urls.winterConditions, normalizeWinterConditions],
     ['events', urls.plannedEvents, normalizePlannedEvents],
-    ['trains', urls.trains, normalizeTrains],
+    ['trains', 'worker-only', normalizeTrains], // Worker: SEPTA + Amtrak
     ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
     ['wazeJams', urls.wazeJams, normalizeWazeJams],
-    // Statewide 511PA (Worker needs PA511_API_KEY secret) — no upstream URL required
-    ['511', 'worker-only', normalizeRoadConditions],
-    ['turnpike', 'worker-only', normalizeTurnpike],
-    ['crimewatch', 'worker-only', normalizePressReports],
-    ['pirr', 'worker-only', normalizePressReports]
+    ['511', 'worker-only', normalizeRoadConditions]
   ];
+  // Slow scrapers are loaded separately via fetchSlowOverlays()
+  void urls;
 
   const results = await Promise.allSettled(
     jobs.map(([key, upstream]) =>
@@ -2465,7 +2479,7 @@ async function refreshAll() {
 
   state.activeIncidentSource = activeSource;
 
-  // Apply any cached geocodes before first paint
+  // Apply any cached geocodes before first paint (skip when Worker already geocoded)
   if (activeSource === 'rss' || activeSource === 'webcad') {
     loadGeocodeCacheFromStorage();
     for (const inc of combined) {
@@ -2563,6 +2577,21 @@ async function refreshAll() {
       })
       .catch((err) => console.warn('[kpsxplr] geocode batch failed', err));
   }
+
+  // 5) Slow scrapers (Crimewatch / PIRR / Turnpike) after first paint
+  fetchSlowOverlays()
+    .then((slow) => {
+      if (!slow || !slow.length) return;
+      const ids = new Set(state.incidents.map((i) => i.id));
+      const add = slow.filter((i) => i && i.id && !ids.has(i.id));
+      if (!add.length) return;
+      state.incidents = state.incidents.concat(add);
+      state.incidents.sort(compareFeedOrder);
+      try { renderMarkers(); } catch (_) {}
+      try { renderStats(); } catch (_) {}
+      try { renderFeedList(); } catch (_) {}
+    })
+    .catch((err) => console.warn('[kpsxplr] slow overlays', err));
 }
 
 // ---------------------------------------------------------------------

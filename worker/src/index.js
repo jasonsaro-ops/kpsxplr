@@ -87,6 +87,15 @@ const COUNTY_FEEDS = {
     list: 'https://incidents.adamscountypa.gov/api/calls',
     page: 'https://incidents.adamscountypa.gov/',
     geocodeBias: { lat: 39.87, lon: -77.29 }
+  },
+  pike: {
+    id: 'pike',
+    name: 'Pike County',
+    type: 'rss',
+    hasGeometry: false,
+    list: 'https://webcad.pikepa.org/pages/public/LiveIncidentsFeed.aspx',
+    page: 'https://webcad.pikepa.org/pages/public/liveincidents.aspx',
+    geocodeBias: { lat: 41.33, lon: -75.0 }
   }
 };
 
@@ -208,6 +217,7 @@ export default {
             '/overlay/turnpike',
             '/overlay/crimewatch',
             '/overlay/pirr',
+            '/overlay/trains',
             '/511/events',
             '/oos',
             '/incidents',
@@ -299,6 +309,7 @@ export default {
       if (key === 'turnpike') return handleTurnpike(env, ctx);
       if (key === 'crimewatch') return handleCrimewatch(env, ctx);
       if (key === 'pirr') return handlePirr(env, ctx);
+      if (key === 'trains' || key === 'rail') return handleTrains(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -560,16 +571,16 @@ async function handleCounty(feed, env, ctx) {
       );
     }
 
-    if (feed.id === 'lancaster' || feed.type === 'rss') {
+    if (feed.type === 'rss' || feed.id === 'lancaster' || feed.id === 'pike') {
       const res = await fetch(feed.list, {
         headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
       });
-      if (!res.ok) throw new Error(`Lancaster RSS ${res.status}`);
+      if (!res.ok) throw new Error(`${feed.name} RSS ${res.status}`);
       const xml = await res.text();
-      let incidents = parseLancasterRss(xml);
+      let incidents = parseCadRss(xml, feed.id);
       incidents = await geocodeIncidents(
         incidents,
-        feed.geocodeBias || { lat: 40.04, lon: -76.25 },
+        feed.geocodeBias || { lat: 40.5, lon: -77.5 },
         40,
         feed.id
       );
@@ -844,7 +855,8 @@ function normalizeIncident(raw) {
 
 
 /** Lancaster County-Wide Communications public RSS */
-function parseLancasterRss(xml) {
+function parseCadRss(xml, countyId) {
+  const county = countyId || 'lancaster';
   const items = [];
   const itemRe = /<item>([\s\S]*?)<\/item>/gi;
   let m;
@@ -873,7 +885,7 @@ function parseLancasterRss(xml) {
     items.push(
       normalizeIncident({
         id: clean(guid) || `lanc-${items.length}`,
-        county: 'lancaster',
+        county: county,
         type: nature,
         nature,
         location,
@@ -882,7 +894,7 @@ function parseLancasterRss(xml) {
         dispatched: pub ? new Date(pub).toISOString() : null,
         lat: null,
         lon: null,
-        source: 'lcwc-rss'
+        source: county + '-rss'
       })
     );
   }
@@ -939,6 +951,95 @@ function parseAdamsCalls(data) {
  * These are press blotters / agency posts (not live CAD). Pins are approximate.
  * Source: https://crimewatch.net/us/pa/incidents
  */
+
+/**
+ * Statewide passenger rail positions:
+ *  - SEPTA Regional Rail (TrainView JSON, free)
+ *  - Amtrak trains currently inside PA bbox (Amtraker community API)
+ */
+async function handleTrains(env, ctx) {
+  const features = [];
+  // SEPTA
+  try {
+    const res = await fetch('https://www3.septa.org/api/TrainView/index.php', {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (res.ok) {
+      const trains = await res.json();
+      (trains || []).forEach((tr, i) => {
+        const lat = Number(tr.lat);
+        const lon = Number(tr.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const late = Number(tr.late) || 0;
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lon, lat] },
+          properties: {
+            eventID: 'septa-' + (tr.trainno || i),
+            eventType: 'train',
+            category: 'train',
+            facility: tr.line || 'SEPTA',
+            description:
+              `SEPTA ${tr.trainno || ''} ${tr.line || ''} → ${tr.dest || ''}`.trim() +
+              (late > 0 ? ` (${late} min late)` : ''),
+            title: `SEPTA ${tr.trainno || ''} ${tr.dest || ''}`.trim(),
+            nextstop: tr.nextstop || '',
+            currentstop: tr.currentstop || '',
+            late,
+            operator: 'SEPTA',
+            source: 'septa-trainview'
+          }
+        });
+      });
+    }
+  } catch (_) {}
+
+  // Amtrak via Amtraker (filter to PA-ish bbox)
+  try {
+    const res = await fetch('https://api-v3.amtraker.com/v3/trains', {
+      headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const entries = Array.isArray(data) ? data : Object.values(data || {}).flat();
+      for (const tr of entries) {
+        if (!tr || tr.lat == null || tr.lon == null) continue;
+        const lat = Number(tr.lat);
+        const lon = Number(tr.lon);
+        // Pennsylvania bounding box (loose)
+        if (lat < 39.5 || lat > 42.3 || lon < -80.6 || lon > -74.5) continue;
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lon, lat] },
+          properties: {
+            eventID: 'amtrak-' + (tr.trainID || tr.trainNum || features.length),
+            eventType: 'train',
+            category: 'train',
+            facility: tr.routeName || 'Amtrak',
+            description: `Amtrak ${tr.trainNum || ''} ${tr.routeName || ''}`.trim(),
+            title: `Amtrak ${tr.trainNum || ''} ${tr.routeName || ''}`.trim(),
+            late: tr.trainTimely || '',
+            operator: 'Amtrak',
+            source: 'amtraker'
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  return json(
+    {
+      type: 'FeatureCollection',
+      attribution: 'SEPTA TrainView + Amtraker (Amtrak)',
+      count: features.length,
+      features
+    },
+    200,
+    env,
+    60
+  );
+}
+
 async function handleCrimewatch(env, ctx) {
   try {
     const res = await fetch('https://crimewatch.net/us/pa/incidents', {

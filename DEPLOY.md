@@ -165,3 +165,24 @@ Official alternate (requires PennDOT RCRS approval you already were denied):
 | PSP Public Information Release Reports | Coveo search UI; press releases, not live map pins |
 
 Register 511PA key: https://511pa.com/developers
+
+
+---
+
+## v0.6 — Speed, Pike, trains
+
+### Load speed
+- Map paints **CAD first**; county polygons and heavy scrapers load after
+- Overlays split: **fast** (power/road/waze/511/trains) on main refresh; **slow** (Crimewatch/PIRR/Turnpike) after first paint
+- PEMA/OOS refresh interval doubled vs CAD
+- Worker geocodes county feeds so the browser skips a second geocode pass when multi-county succeeds
+
+### New sources
+| Route | Source |
+|-------|--------|
+| `/county/pike` | Pike County CAD RSS (`webcad.pikepa.org`) |
+| `/overlay/trains` | **SEPTA TrainView** + **Amtrak in PA** (Amtraker) |
+
+bash
+# optional region id:
+```
