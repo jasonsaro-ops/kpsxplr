@@ -2897,7 +2897,7 @@ function tickerClassFor(cat) {
   if (cat === 'waze') return 'tk-waze';
   if (cat === 'train') return 'tk-train';
   if (cat === 'pema') return 'tk-pema';
-  if (cat === 'nixle') return 'tk-pema';
+  if (cat === 'nixle') return 'tk-nixle';
   if (cat === 'outage') return 'tk-outage';
   if (cat === 'ipaws') return 'tk-traffic';
   return '';
@@ -2942,7 +2942,8 @@ function fillTicker(el, items, emptyMsg) {
           state.map.setView(CONFIG.map.center, CONFIG.map.zoom, { animate: false });
         }
       }
-      selectIncident(id);
+      try { selectIncident(id); } catch (_) {}
+      try { openAlertModal(id); } catch (_) {}
     };
     node.addEventListener('click', go);
     node.addEventListener('keydown', (e) => {
@@ -2962,7 +2963,7 @@ function renderTicker() {
   const power = state.incidents.filter((i) => i.cat === 'outage').slice(0, 30);
   const traffic = state.incidents
     .filter((i) =>
-      ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze', 'nixle'].includes(i.cat)
+      ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze'].includes(i.cat)
     )
     .slice(0, 40);
   // Live Dispatch = county CAD fire/EMS/traffic (exclude pure overlay sources)
@@ -2977,13 +2978,15 @@ function renderTicker() {
       return true;
     })
     .slice(0, 40);
-  const trains = state.incidents.filter((i) => i.cat === 'train').slice(0, 40);
+  const nixle = state.incidents
+    .filter((i) => i.cat === 'nixle' || i.source === 'nixle')
+    .slice(0, 40);
 
   fillTicker(document.getElementById('ticker-pema'), pema, 'No PEMA significant events in latest report…');
   fillTicker(document.getElementById('ticker-power'), power, 'No active power outages reported…');
   fillTicker(document.getElementById('ticker-traffic'), traffic, 'No traffic / road alerts…');
   fillTicker(document.getElementById('ticker-dispatch'), dispatch, 'No active fire / EMS / CAD traffic…');
-  fillTicker(document.getElementById('ticker-train'), trains, 'No active trains…');
+  fillTicker(document.getElementById('ticker-nixle'), nixle, 'No Nixle alerts…');
 }
 
 

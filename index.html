@@ -1120,6 +1120,7 @@
   .ticker-bar.tk-traffic .ticker-label{ background: #9b5de5; color: #fff; }
   .ticker-bar.tk-dispatch .ticker-label{ background: #ef476f; color: #fff; }
   .ticker-bar.tk-train .ticker-label{ background: #c77dff; color: #1a0a24; }
+  .ticker-bar.tk-nixle .ticker-label{ background: #00bbf9; color: #001018; }
   .ticker-track{
     flex:1;
     min-width: 0;
@@ -1170,6 +1171,7 @@
   .ticker-content .tk-planned{ color: #ff4d9a; }
   .ticker-content .tk-waze{ color: #b8ff2e; }
   .ticker-content .tk-train{ color: #c77dff; }
+  .ticker-content .tk-nixle{ color: #00bbf9; }
   .ticker-content .tk-pema{ color: #f72585; }
   .ticker-content .tk-power, .ticker-content .tk-outage{ color: #ffbe0b; }
   @keyframes ticker-scroll{ from{ transform: translateX(0);} to{ transform: translateX(-50%);} }
@@ -1884,11 +1886,11 @@
         </div>
       </div>
     </div>
-    <div class="ticker-bar tk-train">
-      <div class="ticker-label">TRAINS</div>
+    <div class="ticker-bar tk-nixle">
+      <div class="ticker-label">NIXLE</div>
       <div class="ticker-track">
-        <div class="ticker-content" id="ticker-train" data-ticker="train">
-          <span>No active trains…</span>
+        <div class="ticker-content" id="ticker-nixle" data-ticker="nixle">
+          <span>No Nixle alerts…</span>
         </div>
       </div>
     </div>
