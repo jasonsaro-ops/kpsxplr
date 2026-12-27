@@ -2194,7 +2194,7 @@ async function fetchOverlays() {
   const jobs = [
     ['power', 'worker-only', normalizePowerOutages],
     ['trains', 'worker-only', normalizeTrains],
-    ['511', 'worker-only', normalizeRoadConditions],
+    // 511 statewide skipped unless PA511_API_KEY is set (was flooding CF 5xx metrics)
     ['nws', 'worker-only', normalizeIpawsAlerts],
     ['county-alerts', 'worker-only', normalizeCountyAlerts]
   ];

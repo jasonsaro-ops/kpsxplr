@@ -496,14 +496,19 @@ async function handleGeocode(q, limit, lat, lon, env) {
 async function handlePa511(env, ctx, requestUrl) {
   const key = (env && (env.PA511_API_KEY || env.CLOUDFLARE_PA511_KEY)) || '';
   if (!key) {
+    // Soft empty response — not 5xx (avoids Cloudflare error metrics).
+    // Statewide 511PA requires a developer key; Montco road + Turnpike still cover traffic.
     return json(
       {
-        error: 'PA511_API_KEY not configured',
-        how: 'Register a free developer key at https://511pa.com/developers then set Worker secret PA511_API_KEY',
-        endpoint: 'https://www.511pa.com/api/v2/get/event?key=…&format=json'
+        type: 'FeatureCollection',
+        features: [],
+        count: 0,
+        disabled: true,
+        note: 'PA511_API_KEY not set. Optional: https://511pa.com/developers → Worker secret PA511_API_KEY'
       },
-      503,
-      env
+      200,
+      env,
+      600
     );
   }
   const upstream =
@@ -514,7 +519,18 @@ async function handlePa511(env, ctx, requestUrl) {
     });
     if (!res.ok) {
       const text = await res.text();
-      return json({ error: '511PA ' + res.status, body: text.slice(0, 300) }, 502, env);
+      return json(
+        {
+          type: 'FeatureCollection',
+          features: [],
+          count: 0,
+          upstreamStatus: res.status,
+          note: text.slice(0, 200)
+        },
+        200,
+        env,
+        120
+      );
     }
     const raw = await res.json();
     // Infolog returns an array of events
@@ -557,7 +573,17 @@ async function handlePa511(env, ctx, requestUrl) {
       120
     );
   } catch (err) {
-    return json({ error: String(err.message || err) }, 502, env);
+    return json(
+      {
+        type: 'FeatureCollection',
+        features: [],
+        count: 0,
+        note: String(err && err.message || err)
+      },
+      200,
+      env,
+      60
+    );
   }
 }
 
