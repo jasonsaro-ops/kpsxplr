@@ -212,6 +212,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initResetView();
   initAudioToggle();
   initCrestRefresh();
+  initAlertModal();
   // Fast path: paint CAD immediately; polygons + heavy overlays load in parallel
   refreshAll();
   loadCountyPolygons().catch((e) => console.warn('[kpsxplr] counties geojson', e));
@@ -3113,9 +3114,11 @@ function openAlertModal(id) {
     actions.push(`<button type="button" id="alert-modal-zoom">Zoom on map</button>`);
   }
   if (inc.url) {
-    actions.push(`<a href="${escapeHtml(inc.url)}" target="_blank" rel="noopener noreferrer">Open source</a>`);
+    actions.push(
+      `<a href="${escapeHtml(inc.url)}" target="_blank" rel="noopener noreferrer">Open source</a>`
+    );
   }
-  actions.push(`<button type="button" id="alert-modal-close-2" data-close-alert="1">Close</button>`);
+  actions.push(`<button type="button" id="alert-modal-close-2">Close</button>`);
   actionsEl.innerHTML = actions.join('');
 
   const zoomBtn = document.getElementById('alert-modal-zoom');
@@ -3127,9 +3130,29 @@ function openAlertModal(id) {
       try { selectIncident(String(inc.id)); } catch (_) {}
     });
   }
+
+  // Bind Close every time we open (button is recreated via innerHTML)
+  const close2 = document.getElementById('alert-modal-close-2');
+  if (close2) {
+    close2.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAlertModal();
+    };
+  }
+
+  // Bind X every time as well (idempotent)
+  const closeX = document.getElementById('alert-modal-close');
+  if (closeX) {
+    closeX.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAlertModal();
+    };
+  }
+
   backdrop.hidden = false;
   backdrop.classList.add('open');
-  // Highlight row
   try { renderAlertsList(); } catch (_) {}
   try { selectIncident(String(inc.id)); } catch (_) {}
 }
@@ -3146,27 +3169,43 @@ function closeAlertModal() {
 
 function initAlertModal() {
   const backdrop = document.getElementById('alert-modal');
-  if (backdrop) {
-    // Event delegation so X always works (even after DOM swaps)
+  if (backdrop && !backdrop.dataset.closeBound) {
+    backdrop.dataset.closeBound = '1';
     backdrop.addEventListener('click', (e) => {
-      const t = e.target;
-      if (!t) return;
-      if (t === backdrop) {
+      // click outside panel (on dimmed backdrop only)
+      if (e.target === backdrop) {
         closeAlertModal();
         return;
       }
-      const closeEl = t.closest && t.closest('[data-close-alert], #alert-modal-close, #alert-modal-close-2');
-      if (closeEl) {
+      const btn = e.target && e.target.closest
+        ? e.target.closest('#alert-modal-close, #alert-modal-close-2, [data-close-alert]')
+        : null;
+      if (btn) {
         e.preventDefault();
         e.stopPropagation();
         closeAlertModal();
       }
     });
   }
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeAlertModal();
-  });
+  const closeX = document.getElementById('alert-modal-close');
+  if (closeX) {
+    closeX.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAlertModal();
+    };
+  }
+  if (!window.__kpsxplrEscBound) {
+    window.__kpsxplrEscBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAlertModal();
+    });
+  }
+  // Expose for debugging / inline handlers
+  window.closeAlertModal = closeAlertModal;
 }
+
+
 
 // ---------------------------------------------------------------------
 // FILTERS

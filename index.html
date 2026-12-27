@@ -612,7 +612,9 @@
     justify-content: center;
     padding: 16px;
   }
-  .alert-modal-backdrop.open{ display: flex; }
+  .alert-modal-backdrop.open{ display: flex !important; }
+  .alert-modal-backdrop[hidden]{ display: none !important; }
+  .alert-modal-backdrop.open[hidden]{ display: flex !important; }
   .alert-modal{
     background: var(--panel-raise);
     border: 1px solid var(--line);
@@ -1899,7 +1901,7 @@
     <div class="alert-modal">
       <div class="alert-modal-head">
         <h2 id="alert-modal-title">Alert</h2>
-        <button type="button" class="alert-modal-close" id="alert-modal-close" data-close-alert="1" aria-label="Close">×</button>
+        <button type="button" class="alert-modal-close" id="alert-modal-close" data-close-alert="1" aria-label="Close" onclick="window.closeAlertModal&&window.closeAlertModal()">×</button>
       </div>
       <div class="alert-modal-meta" id="alert-modal-meta"></div>
       <div class="alert-modal-body" id="alert-modal-body"></div>
