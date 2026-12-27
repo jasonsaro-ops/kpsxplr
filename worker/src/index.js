@@ -16,7 +16,7 @@
  *   /overlay/planned     → Montco planned events (GeoJSON, CORS)
  *   /overlay/turnpike    → PA Turnpike travel advisories (parsed + geocoded)
  *   /overlay/511         → Statewide 511PA events (requires PA511_API_KEY)
- * Counties with live CAD: montgomery, chester, york, lancaster, adams
+ * Counties: montgomery, chester, york, lancaster, adams, pike + alertcenter (butler, cumberland, wayne, westmoreland)
  */
 
 
@@ -68,7 +68,9 @@ const COUNTY_FEEDS = {
     type: 'html',
     hasGeometry: false,
     list: 'https://ycdes.org/webcad/default.aspx',
-    geocodeBias: { lat: 39.92, lon: -76.72 }
+    geocodeBias: { lat: 39.92, lon: -76.72 },
+    // CivicPlus emergency notices (supplement CAD HTML)
+    alerts: 'https://yorkcountypa.gov/AlertCenter.aspx?CID=Parks-5'
   },
   lancaster: {
     id: 'lancaster',
@@ -96,6 +98,43 @@ const COUNTY_FEEDS = {
     list: 'https://webcad.pikepa.org/pages/public/LiveIncidentsFeed.aspx',
     page: 'https://webcad.pikepa.org/pages/public/liveincidents.aspx',
     geocodeBias: { lat: 41.33, lon: -75.0 }
+  },
+  // CivicPlus / Alert Center emergency notices (HTML scrape → county centroid pins)
+  butler: {
+    id: 'butler',
+    name: 'Butler County',
+    type: 'alertcenter',
+    hasGeometry: false,
+    list: 'https://www.butlercountypa.gov/AlertCenter.aspx?CID=Emergency-Notifications-4',
+    page: 'https://www.butlercountypa.gov/AlertCenter.aspx',
+    geocodeBias: { lat: 40.91, lon: -79.91 }
+  },
+  cumberland: {
+    id: 'cumberland',
+    name: 'Cumberland County',
+    type: 'alertcenter',
+    hasGeometry: false,
+    list: 'https://www.cumberlandcountypa.gov/AlertCenter.aspx?CID=Public-Safety-Emergency-Alerts-2',
+    page: 'https://www.cumberlandcountypa.gov/AlertCenter.aspx',
+    geocodeBias: { lat: 40.16, lon: -77.26 }
+  },
+  wayne: {
+    id: 'wayne',
+    name: 'Wayne County',
+    type: 'alertcenter',
+    hasGeometry: false,
+    list: 'https://www.waynecountypa.gov/AlertCenter.aspx',
+    page: 'https://www.waynecountypa.gov/AlertCenter.aspx',
+    geocodeBias: { lat: 41.65, lon: -75.25 }
+  },
+  westmoreland: {
+    id: 'westmoreland',
+    name: 'Westmoreland County',
+    type: 'alertcenter',
+    hasGeometry: false,
+    list: 'https://www.westmorelandcountypa.gov/AlertCenter.aspx',
+    page: 'https://www.westmorelandcountypa.gov/AlertCenter.aspx',
+    geocodeBias: { lat: 40.31, lon: -79.47 }
   }
 };
 
@@ -318,6 +357,7 @@ export default {
       if (key === 'trains' || key === 'rail') return handleTrains(env, ctx);
       if (key === 'nws' || key === 'ipaws' || key === 'alerts') return handleNwsAlerts(env, ctx);
       if (key === 'power' || key === 'outages') return handlePowerOutages(env, ctx);
+      if (key === 'county-alerts' || key === 'alerts-rss') return handleCountyAlertsOverlay(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -572,6 +612,31 @@ async function handleCounty(feed, env, ctx) {
           count: incidents.length,
           geocoded: incidents.filter((i) => i.lat != null).length,
           incidents
+        },
+        200,
+        env,
+        CACHE_SECONDS.county
+      );
+    }
+
+    
+    if (feed.type === 'alertcenter') {
+      const items = await scrapeAlertCenter(feed);
+      return json(
+        {
+          county: feed.id,
+          name: feed.name,
+          source: 'alertcenter',
+          count: items.length,
+          fetchedAt: new Date().toISOString(),
+          features: items.map((it) => ({
+            type: 'Feature',
+            geometry:
+              it.lon != null && it.lat != null
+                ? { type: 'Point', coordinates: [it.lon, it.lat] }
+                : null,
+            properties: it
+          }))
         },
         200,
         env,
@@ -1187,6 +1252,148 @@ function fipsToCountyName(fips) {
 function countyCentroidFromFips(fips) {
   const name = fipsToCountyName(fips);
   return COUNTY_CENTROIDS[name] || null;
+}
+
+
+/** CivicPlus Alert Center HTML → normalized incidents at county centroid */
+async function scrapeAlertCenter(feed) {
+  const url = feed.list || feed.page;
+  if (!url) return [];
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+      Accept: 'text/html,application/xhtml+xml'
+    }
+  });
+  if (!res.ok) throw new Error('AlertCenter ' + res.status);
+  const html = await res.text();
+  const items = [];
+  const seen = new Set();
+
+  // AID links: /AlertCenter.aspx?AID=Some-Title-123
+  const re = /href="(\/AlertCenter\.aspx\?AID=([^"]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const href = m[1];
+    const aid = decodeURIComponent(m[2]).replace(/\+/g, ' ');
+    let title = String(m[3] || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!title || title.length < 4) {
+      title = aid.replace(/-\d+$/, '').replace(/-/g, ' ');
+    }
+    // Skip nav chrome
+    if (/^(RSS|Notify Me|Home|Alert Center)$/i.test(title)) continue;
+    if (/loading/i.test(title)) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const cat = classifyAlertTitle(title);
+    const bias = feed.geocodeBias || {};
+    const lon = bias.lon != null ? bias.lon : (COUNTY_CENTROIDS[feed.id] || [null, null])[0];
+    const lat = bias.lat != null ? bias.lat : (COUNTY_CENTROIDS[feed.id] || [null, null])[1];
+    // slight jitter so stacked alerts separate on map
+    const j = (items.length % 7) * 0.004;
+    items.push({
+      eventID: `${feed.id}-alert-${aid}`.slice(0, 120),
+      eventType: title.slice(0, 100),
+      category: cat,
+      municipality: feed.name.replace(/ County$/i, ''),
+      countyName: feed.name.replace(/ County$/i, ''),
+      county: feed.id,
+      address: title.slice(0, 160),
+      description: `County Alert Center · ${feed.name}`,
+      lat: lat != null ? lat + j * 0.5 : null,
+      lon: lon != null ? lon + j : null,
+      source: 'alertcenter',
+      url: new URL(href, url).toString(),
+      _approx: true
+    });
+    if (items.length >= 25) break;
+  }
+
+  // Fallback: strong alert headings on page
+  if (!items.length) {
+    const hre = /<(?:h[1-4]|div|span)[^>]*class="[^"]*alert[^"]*"[^>]*>([\s\S]*?)<\/(?:h[1-4]|div|span)>/gi;
+    while ((m = hre.exec(html)) !== null) {
+      const title = String(m[1] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (title.length < 6 || title.length > 120) continue;
+      if (/subscribe|notify me|rss/i.test(title)) continue;
+      const key = title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bias = feed.geocodeBias || {};
+      const lon = bias.lon != null ? bias.lon : null;
+      const lat = bias.lat != null ? bias.lat : null;
+      items.push({
+        eventID: `${feed.id}-alert-${items.length}`,
+        eventType: title.slice(0, 100),
+        category: classifyAlertTitle(title),
+        municipality: feed.name.replace(/ County$/i, ''),
+        countyName: feed.name.replace(/ County$/i, ''),
+        county: feed.id,
+        address: title.slice(0, 160),
+        description: `County Alert Center · ${feed.name}`,
+        lat,
+        lon,
+        source: 'alertcenter',
+        url: feed.page || url,
+        _approx: true
+      });
+      if (items.length >= 15) break;
+    }
+  }
+  return items;
+}
+
+function classifyAlertTitle(title) {
+  const t = String(title || '').toLowerCase();
+  if (/\b(fire|smoke|structure|wildfire|evacuat)/.test(t)) return 'fire';
+  if (/\b(ems|medic|ambulance|rescue|cardiac)/.test(t)) return 'ems';
+  if (/\b(road|bridge|closure|traffic|accident|crash|detour)/.test(t)) return 'traffic';
+  if (/\b(flood|watch|warning|advisory|weather|tornado|winter|storm|snow|ice)/.test(t)) return 'ipaws';
+  if (/\b(outage|power|electric)/.test(t)) return 'outage';
+  return 'other';
+}
+
+/** Aggregate all CivicPlus alert-center counties into one overlay FeatureCollection */
+async function handleCountyAlertsOverlay(env, ctx) {
+  const alertFeeds = Object.values(COUNTY_FEEDS).filter((f) => f.type === 'alertcenter' || f.alerts);
+  const features = [];
+  await Promise.all(
+    alertFeeds.map(async (feed) => {
+      try {
+        const f = feed.type === 'alertcenter' ? feed : { ...feed, list: feed.alerts, type: 'alertcenter' };
+        const items = await scrapeAlertCenter(f);
+        for (const it of items) {
+          features.push({
+            type: 'Feature',
+            geometry:
+              it.lon != null && it.lat != null
+                ? { type: 'Point', coordinates: [it.lon, it.lat] }
+                : null,
+            properties: it
+          });
+        }
+      } catch (_) {}
+    })
+  );
+  return json(
+    {
+      type: 'FeatureCollection',
+      attribution: 'County CivicPlus Alert Centers',
+      count: features.length,
+      features
+    },
+    200,
+    env,
+    180
+  );
 }
 
 async function handleNwsAlerts(env, ctx) {

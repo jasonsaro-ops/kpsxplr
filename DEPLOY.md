@@ -216,3 +216,23 @@ UI filter chip: **IPAWS/NWS**
 | **PJM** | GridStatus/API | Transmission/equipment outages — **not** residential meters |
 
 Pins are placed at **county centroids** (MassOutage is county-aggregated). Filter chip: **Outage**.
+
+
+---
+
+## County Alert Center RSS / HTML (v0.10)
+
+CivicPlus **does not** publish a dedicated emergency RSS for most Alert Centers (only general newsflash/news). KPSXPLR scrapes:
+
+| County | Source |
+|--------|--------|
+| Butler | `/AlertCenter.aspx?CID=Emergency-Notifications-4` |
+| Cumberland | `/AlertCenter.aspx?CID=Public-Safety-Emergency-Alerts-2` |
+| Wayne | `/AlertCenter.aspx` |
+| Westmoreland | `/AlertCenter.aspx` |
+
+Plus live CAD RSS already: Montgomery, Lancaster, Pike; HTML CAD: Chester, York; JSON: Adams.
+
+**NWS CAP** remains the statewide coverage for all 67 counties via `/overlay/nws`.
+
+Routes: `/county/butler` … `/overlay/county-alerts`

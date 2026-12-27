@@ -55,7 +55,7 @@ const CONFIG = {
       baseUrl: 'https://kpsxplr.jasonsaro.workers.dev'  // live Worker
     },
   // Multi-county live feeds (Worker routes). Order = poll order.
-  liveCounties: ['montgomery', 'chester', 'york', 'lancaster', 'adams', 'pike'],
+  liveCounties: ['montgomery', 'chester', 'york', 'lancaster', 'adams', 'pike', 'butler', 'cumberland', 'wayne', 'westmoreland'],
   countiesGeoJson: 'pa-counties.geojson',
   // Approximate zoom when jumping to a county
   countyZoom: 10,
@@ -2186,7 +2186,8 @@ async function fetchOverlays() {
     ['power', 'worker-only', normalizePowerOutages],
     ['trains', 'worker-only', normalizeTrains],
     ['511', 'worker-only', normalizeRoadConditions],
-    ['nws', 'worker-only', normalizeIpawsAlerts]
+    ['nws', 'worker-only', normalizeIpawsAlerts],
+    ['county-alerts', 'worker-only', normalizeCountyAlerts]
   ];
 
   const results = await Promise.allSettled(
@@ -2297,6 +2298,36 @@ function normalizePowerOutages(fc) {
 }
 
 
+
+
+function normalizeCountyAlerts(geojson) {
+  const features = (geojson && geojson.features) || [];
+  return features.map((f, i) => {
+    const p = f.properties || {};
+    const coords = f.geometry && f.geometry.coordinates;
+    let lon = null, lat = null;
+    if (coords) { lon = coords[0]; lat = coords[1]; }
+    if (lat == null || lon == null) return null;
+    const cat = p.category || 'other';
+    return {
+      id: p.eventID ? String(p.eventID) : `alert-${i}`,
+      incidentno: '',
+      type: String(p.eventType || 'COUNTY ALERT').slice(0, 100),
+      address: p.address || p.eventType || '',
+      municipality: p.municipality || p.countyName || '',
+      station: '',
+      dispatched: '',
+      description: p.description || '',
+      cat: cat === 'other' ? 'traffic' : cat,
+      lat, lon,
+      county: p.county || null,
+      source: 'alertcenter',
+      url: p.url || '',
+      _approx: !!p._approx,
+      _sortKey: Date.now()
+    };
+  }).filter(Boolean);
+}
 
 function normalizeIpawsAlerts(geojson) {
   const features = (geojson && geojson.features) || [];
