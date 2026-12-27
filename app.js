@@ -2195,8 +2195,7 @@ async function fetchOverlays() {
     ['trains', 'worker-only', normalizeTrains],
     ['511', 'worker-only', normalizeRoadConditions],
     ['nws', 'worker-only', normalizeIpawsAlerts],
-    ['county-alerts', 'worker-only', normalizeCountyAlerts],
-    ['nixle', 'worker-only', normalizeNixle]
+    ['county-alerts', 'worker-only', normalizeCountyAlerts]
   ];
 
   const results = await Promise.allSettled(
@@ -2228,8 +2227,9 @@ async function fetchDeferredOverlays() {
     ['winter', urls.winterConditions, normalizeWinterConditions],
     ['events', urls.plannedEvents, normalizePlannedEvents],
     ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
-    ['wazeJams', urls.wazeJams, normalizeWazeJams]
-  ].filter((j) => j[1]);
+    ['wazeJams', urls.wazeJams, normalizeWazeJams],
+    ['nixle', 'worker-only', normalizeNixle]
+  ].filter((j) => j[1] || j[0] === 'nixle');
 
   const results = await Promise.allSettled(
     jobs.map(([key, upstream]) => fetchJsonOverlay(key, upstream, 10000))
@@ -3115,7 +3115,7 @@ function openAlertModal(id) {
   if (inc.url) {
     actions.push(`<a href="${escapeHtml(inc.url)}" target="_blank" rel="noopener noreferrer">Open source</a>`);
   }
-  actions.push(`<button type="button" id="alert-modal-close-2">Close</button>`);
+  actions.push(`<button type="button" id="alert-modal-close-2" data-close-alert="1">Close</button>`);
   actionsEl.innerHTML = actions.join('');
 
   const zoomBtn = document.getElementById('alert-modal-zoom');
@@ -3127,9 +3127,6 @@ function openAlertModal(id) {
       try { selectIncident(String(inc.id)); } catch (_) {}
     });
   }
-  const c2 = document.getElementById('alert-modal-close-2');
-  if (c2) c2.addEventListener('click', closeAlertModal);
-
   backdrop.hidden = false;
   backdrop.classList.add('open');
   // Highlight row
@@ -3149,11 +3146,21 @@ function closeAlertModal() {
 
 function initAlertModal() {
   const backdrop = document.getElementById('alert-modal');
-  const closeBtn = document.getElementById('alert-modal-close');
-  if (closeBtn) closeBtn.addEventListener('click', closeAlertModal);
   if (backdrop) {
+    // Event delegation so X always works (even after DOM swaps)
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeAlertModal();
+      const t = e.target;
+      if (!t) return;
+      if (t === backdrop) {
+        closeAlertModal();
+        return;
+      }
+      const closeEl = t.closest && t.closest('[data-close-alert], #alert-modal-close, #alert-modal-close-2');
+      if (closeEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAlertModal();
+      }
     });
   }
   document.addEventListener('keydown', (e) => {

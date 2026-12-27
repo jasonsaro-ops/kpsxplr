@@ -643,6 +643,9 @@
     text-transform: uppercase;
   }
   .alert-modal-close{
+    position: relative;
+    z-index: 2;
+    pointer-events: auto;
     flex-shrink: 0;
     background: transparent;
     border: 1px solid var(--line);
@@ -1896,7 +1899,7 @@
     <div class="alert-modal">
       <div class="alert-modal-head">
         <h2 id="alert-modal-title">Alert</h2>
-        <button type="button" class="alert-modal-close" id="alert-modal-close" aria-label="Close">×</button>
+        <button type="button" class="alert-modal-close" id="alert-modal-close" data-close-alert="1" aria-label="Close">×</button>
       </div>
       <div class="alert-modal-meta" id="alert-modal-meta"></div>
       <div class="alert-modal-body" id="alert-modal-body"></div>

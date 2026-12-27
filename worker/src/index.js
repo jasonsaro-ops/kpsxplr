@@ -750,11 +750,11 @@ async function geocodeIncidents(incidents, bias, maxGeocode, countyId) {
   const lat = bias && bias.lat != null ? bias.lat : 40.5;
   const lon = bias && bias.lon != null ? bias.lon : -77.5;
   const centroid = COUNTY_CENTROIDS[countyId] || [lon, lat];
-  const toTry = need.slice(0, maxGeocode || 40);
+  const toTry = need.slice(0, maxGeocode || 20);
 
   const batchSize = 3;
   for (let i = 0; i < toTry.length; i += batchSize) {
-    const batch = toTry.slice(i, i + batchSize);
+    const batch = toTry.slice(i, i + Math.min(batchSize, 4));
     await Promise.all(batch.map((inc) => geocodeOne(inc, lat, lon, centroid)));
   }
   for (const inc of need) {
@@ -1392,24 +1392,23 @@ function classifyAlertTitle(title) {
 async function handleCountyAlertsOverlay(env, ctx) {
   const alertFeeds = Object.values(COUNTY_FEEDS).filter((f) => f.type === 'alertcenter' || f.alerts);
   const features = [];
-  await Promise.all(
-    alertFeeds.map(async (feed) => {
-      try {
-        const f = feed.type === 'alertcenter' ? feed : { ...feed, list: feed.alerts, type: 'alertcenter' };
-        const items = await scrapeAlertCenter(f);
-        for (const it of items) {
-          features.push({
-            type: 'Feature',
-            geometry:
-              it.lon != null && it.lat != null
-                ? { type: 'Point', coordinates: [it.lon, it.lat] }
-                : null,
-            properties: it
-          });
-        }
-      } catch (_) {}
-    })
-  );
+  // sequential to stay under CPU limit
+  for (const feed of alertFeeds.slice(0, 6)) {
+    try {
+      const f = feed.type === 'alertcenter' ? feed : { ...feed, list: feed.alerts, type: 'alertcenter' };
+      const items = await scrapeAlertCenter(f);
+      for (const it of items) {
+        features.push({
+          type: 'Feature',
+          geometry:
+            it.lon != null && it.lat != null
+              ? { type: 'Point', coordinates: [it.lon, it.lat] }
+              : null,
+          properties: it
+        });
+      }
+    } catch (_) {}
+  }
   return json(
     {
       type: 'FeatureCollection',
@@ -1482,76 +1481,72 @@ async function handleNixle(env, ctx) {
     } catch (_) {}
   }
 
-  // Public HTML scrape of known PA agencies (parallel, capped)
-  const list = NIXLE_PA_AGENCIES.slice(0, 25);
-  await Promise.all(
-    list.map(async (ag) => {
-      try {
-        const res = await fetch(`https://local.nixle.com/${ag.slug}/`, {
-          headers: {
-            'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
-            Accept: 'text/html'
-          }
-        });
-        if (!res.ok) return;
-        const html = await res.text();
-        // Address zip for geocode bias
-        const zipMatch = html.match(/,\s*PA\s+(\d{5})\b/i);
-        const zip = (ag.zips && ag.zips[0]) || (zipMatch && zipMatch[1]) || null;
-        let lon = null;
-        let lat = null;
-        if (zip) {
-          // rough zip centroid via county map if we only have county; leave null → list-only
-        }
-        const re =
-          /<(?:h2|p)[^>]*class="time"[^>]*>Entered:\s*([^<]+)<\/(?:h2|p)>\s*<p class="headline_agency">([\s\S]*?)<\/p>/gi;
-        let m;
-        let n = 0;
-        while ((m = re.exec(html)) !== null && n < 12) {
-          const when = m[1].trim();
-          let headline = m[2]
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .replace(/More\s*»?\s*$/i, '')
-            .trim();
-          if (!headline || headline.length < 4) continue;
-          const key = ag.slug + '|' + headline.slice(0, 60);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          // Skip very old relative times (years)
-          if (/\d+\s+years?\s+ago/i.test(when)) continue;
-          n++;
-          const cat = classifyAlertTitle(headline);
-          // Place at county centroid if we can guess from zip prefix
-          const coords = nixleZipCentroid(zip || (ag.zips && ag.zips[0]));
-          features.push({
-            type: 'Feature',
-            geometry: coords
-              ? { type: 'Point', coordinates: [coords[0], coords[1]] }
-              : null,
-            properties: {
-              eventID: `nixle-${ag.slug}-${n}`,
-              eventType: headline.slice(0, 120),
-              category: cat,
-              description: `${ag.name} · Entered: ${when}`,
-              municipality: ag.name,
-              countyName: ag.name,
-              address: headline.slice(0, 160),
-              sent: when,
-              source: 'nixle',
-              channel: 'Nixle Wire',
-              url: `https://local.nixle.com/${ag.slug}/`,
-              zips: ag.zips || [],
-              zip: zip,
-              _approx: true
+  // Public HTML scrape — batched (avoids Worker CPU limit / 5xx)
+  const list = NIXLE_PA_AGENCIES.slice(0, 12);
+  const batchSize = 3;
+  for (let i = 0; i < list.length; i += batchSize) {
+    const batch = list.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (ag) => {
+        try {
+          const res = await fetch(`https://local.nixle.com/${ag.slug}/`, {
+            headers: {
+              'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+              Accept: 'text/html'
             }
           });
-        }
-      } catch (_) {}
-    })
-  );
+          if (!res.ok) return;
+          const html = await res.text();
+          const zipMatch = html.match(/,\s*PA\s+(\d{5})\b/i);
+          const zip = (ag.zips && ag.zips[0]) || (zipMatch && zipMatch[1]) || null;
+          const re =
+            /<(?:h2|p)[^>]*class="time"[^>]*>Entered:\s*([^<]+)<\/(?:h2|p)>\s*<p class="headline_agency">([\s\S]*?)<\/p>/gi;
+          let m;
+          let n = 0;
+          while ((m = re.exec(html)) !== null && n < 8) {
+            const when = m[1].trim();
+            let headline = m[2]
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .replace(/More\s*»?\s*$/i, '')
+              .trim();
+            if (!headline || headline.length < 4) continue;
+            const key = ag.slug + '|' + headline.slice(0, 60);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (/\d+\s+years?\s+ago/i.test(when)) continue;
+            n++;
+            const cat = classifyAlertTitle(headline);
+            const coords = nixleZipCentroid(zip || (ag.zips && ag.zips[0]));
+            features.push({
+              type: 'Feature',
+              geometry: coords
+                ? { type: 'Point', coordinates: [coords[0], coords[1]] }
+                : null,
+              properties: {
+                eventID: `nixle-${ag.slug}-${n}`,
+                eventType: headline.slice(0, 120),
+                category: cat,
+                description: `${ag.name} · Entered: ${when}`,
+                municipality: ag.name,
+                countyName: ag.name,
+                address: headline.slice(0, 160),
+                sent: when,
+                source: 'nixle',
+                channel: 'Nixle Wire',
+                url: `https://local.nixle.com/${ag.slug}/`,
+                zips: ag.zips || [],
+                zip: zip,
+                _approx: true
+              }
+            });
+          }
+        } catch (_) {}
+      })
+    );
+  }
 
-  return json(
+    return json(
     {
       type: 'FeatureCollection',
       attribution: 'Nixle Wire (local.nixle.com public pages)',
@@ -1563,7 +1558,7 @@ async function handleNixle(env, ctx) {
     },
     200,
     env,
-    180
+    300
   );
 }
 
