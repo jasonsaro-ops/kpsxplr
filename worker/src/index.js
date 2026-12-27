@@ -101,7 +101,7 @@ const COUNTY_FEEDS = {
 
 const CACHE_SECONDS = {
   county: 90,
-  pema: 1800,
+  pema: 600,
   geocode: 86400,
   montco: 60,
   overlay: 120
@@ -1866,23 +1866,61 @@ async function handlePema(env, ctx) {
 }
 
 async function discoverLatestPemaPdf() {
-  const base =
-    'https://www.pa.gov/content/dam/copapwp-pagov/en/pema/documents/daily-operations-reports';
+  // PEMA posts under content/dam; some dates may lag on holidays.
+  // Validate real PDFs (Content-Type / magic) — HTML "200" search pages are not PDFs.
+  const bases = [
+    'https://www.pa.gov/content/dam/copapwp-pagov/en/pema/documents/daily-operations-reports',
+    'https://www.pa.gov/content/dam/copapwp-pagov/en/pema/documents/preparedness-and-recovery/daily-operations-reports'
+  ];
+  // Build candidate dates in America/New_York (report names are Eastern calendar dates)
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  });
   const now = new Date();
-  for (let ago = 0; ago <= 14; ago++) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ago));
-    const yy = String(d.getUTCFullYear());
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(d.getUTCDate()).padStart(2, '0');
+  for (let ago = 0; ago <= 16; ago++) {
+    const probe = new Date(now.getTime() - ago * 86400000);
+    const parts = {};
+    for (const p of fmt.formatToParts(probe)) {
+      if (p.type !== 'literal') parts[p.type] = p.value;
+    }
+    const yy = parts.year;
+    const mm = parts.month;
+    const dd = parts.day;
     const mmddyy = `${mm}${dd}${yy.slice(2)}`;
-    const url = `${base}/${yy}/daily%20report%20${mmddyy}.pdf`;
-    try {
-      const head = await fetch(url, {
-        method: 'HEAD',
-        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)' }
-      });
-      if (head.ok) return { url, date: `${yy}-${mm}-${dd}`, mmddyy };
-    } catch (_) {}
+    const names = [
+      `daily%20report%20${mmddyy}.pdf`,
+      `Daily%20Report%20${mmddyy}.pdf`,
+      `daily-report-${mmddyy}.pdf`,
+      `Daily_Report_${mmddyy}.pdf`
+    ];
+    for (const base of bases) {
+      for (const name of names) {
+        const url = `${base}/${yy}/${name}`;
+        try {
+          // Prefer GET range to confirm PDF magic — HEAD is unreliable on some edges
+          const res = await fetch(url, {
+            headers: {
+              'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+              Range: 'bytes=0-7'
+            }
+          });
+          if (!res.ok && res.status !== 206) continue;
+          const ct = (res.headers.get('Content-Type') || '').toLowerCase();
+          const buf = new Uint8Array(await res.arrayBuffer());
+          const isPdf =
+            ct.includes('pdf') ||
+            (buf.length >= 4 &&
+              buf[0] === 0x25 &&
+              buf[1] === 0x50 &&
+              buf[2] === 0x44 &&
+              buf[3] === 0x46); // %PDF
+          if (isPdf) return { url, date: `${yy}-${mm}-${dd}`, mmddyy };
+        } catch (_) {}
+      }
+    }
   }
   return null;
 }

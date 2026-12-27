@@ -865,10 +865,12 @@
     min-width: 7.5rem;
     justify-content:center;
   }
-  .ticker-bar.tk-dispatch .ticker-label{ background: var(--amber); }
-  .ticker-bar.tk-511 .ticker-label{ background: #c44dff; color: #0b121a; }
-  .ticker-bar.tk-waze .ticker-label{ background: #b8ff2e; color: #0b121a; }
-  .ticker-bar.tk-train .ticker-label{ background: #00f0c8; color: #0b121a; }
+  /* Ticker labels: hot pink / gold / violet / rose / lavender (no orange/blue/green) */
+  .ticker-bar.tk-pema .ticker-label{ background: #f72585; color: #fff; }
+  .ticker-bar.tk-power .ticker-label{ background: #ffbe0b; color: #1a1200; }
+  .ticker-bar.tk-traffic .ticker-label{ background: #9b5de5; color: #fff; }
+  .ticker-bar.tk-dispatch .ticker-label{ background: #ef476f; color: #fff; }
+  .ticker-bar.tk-train .ticker-label{ background: #c77dff; color: #1a0a24; }
   .ticker-track{
     flex:1;
     min-width: 0;
@@ -918,7 +920,9 @@
   .ticker-content .tk-winter{ color: #7ec8ff; }
   .ticker-content .tk-planned{ color: #ff4d9a; }
   .ticker-content .tk-waze{ color: #b8ff2e; }
-  .ticker-content .tk-train{ color: #00f0c8; }
+  .ticker-content .tk-train{ color: #c77dff; }
+  .ticker-content .tk-pema{ color: #f72585; }
+  .ticker-content .tk-power, .ticker-content .tk-outage{ color: #ffbe0b; }
   @keyframes ticker-scroll{ from{ transform: translateX(0);} to{ transform: translateX(-50%);} }
 
   @media (prefers-reduced-motion: reduce){
@@ -1583,19 +1587,35 @@
   </main>
 
   <div class="ticker-stack">
-    <div class="ticker-bar tk-dispatch">
-      <div class="ticker-label">LIVE DISPATCH</div>
+    <div class="ticker-bar tk-pema">
+      <div class="ticker-label">PEMA EVENTS</div>
       <div class="ticker-track">
-        <div class="ticker-content" id="ticker-content" data-ticker="dispatch">
-          <span>Awaiting incident data…</span>
+        <div class="ticker-content" id="ticker-pema" data-ticker="pema">
+          <span>Loading PEMA daily events…</span>
         </div>
       </div>
     </div>
-    <div class="ticker-bar tk-511">
-      <div class="ticker-label">511 / ROADS</div>
+    <div class="ticker-bar tk-power">
+      <div class="ticker-label">POWER OUTAGES</div>
       <div class="ticker-track">
-        <div class="ticker-content" id="ticker-511" data-ticker="511">
-          <span>No active 511 events…</span>
+        <div class="ticker-content" id="ticker-power" data-ticker="power">
+          <span>Loading power outages…</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar tk-traffic">
+      <div class="ticker-label">TRAFFIC</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-traffic" data-ticker="traffic">
+          <span>No traffic events…</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar tk-dispatch">
+      <div class="ticker-label">LIVE DISPATCH</div>
+      <div class="ticker-track">
+        <div class="ticker-content" id="ticker-dispatch" data-ticker="dispatch">
+          <span>Awaiting incident data…</span>
         </div>
       </div>
     </div>
@@ -1603,15 +1623,7 @@
       <div class="ticker-label">TRAINS</div>
       <div class="ticker-track">
         <div class="ticker-content" id="ticker-train" data-ticker="train">
-          <span>No active regional rail…</span>
-        </div>
-      </div>
-    </div>
-    <div class="ticker-bar tk-waze">
-      <div class="ticker-label">WAZE</div>
-      <div class="ticker-track">
-        <div class="ticker-content" id="ticker-waze" data-ticker="waze">
-          <span>Waze layer off — enable to list alerts…</span>
+          <span>No active trains…</span>
         </div>
       </div>
     </div>

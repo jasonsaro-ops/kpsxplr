@@ -639,7 +639,6 @@ async function fetchPemaMajors() {
     }
     return events.map((ev) => ({
       id: ev.id,
-      cat: ev.category || 'other',
       nature: ev.title || 'PEMA Event',
       type: ev.title || 'PEMA',
       address: (ev.narrative || '').slice(0, 160),
@@ -650,6 +649,7 @@ async function fetchPemaMajors() {
       lon: ev.lon != null ? Number(ev.lon) : null,
       county: ev.county || null,
       source: 'pema',
+      cat: 'pema',
       description: ev.narrative || '',
       _sortKey: Date.now(),
       _pema: true
@@ -2786,12 +2786,13 @@ function tickerClassFor(cat) {
   if (cat === 'ems') return 'tk-ems';
   if (cat === 'traffic') return 'tk-traffic';
   if (cat === 'road511' || cat === 'turnpike') return 'tk-road511';
-  if (cat === 'crimewatch' || cat === 'pirr') return 'tk-traffic';
-  if (cat === 'ipaws') return 'tk-outage';
   if (cat === 'winter') return 'tk-winter';
   if (cat === 'planned') return 'tk-planned';
   if (cat === 'waze') return 'tk-waze';
   if (cat === 'train') return 'tk-train';
+  if (cat === 'pema') return 'tk-pema';
+  if (cat === 'outage') return 'tk-outage';
+  if (cat === 'ipaws') return 'tk-traffic';
   return '';
 }
 
@@ -2844,35 +2845,50 @@ function fillTicker(el, items, emptyMsg) {
 }
 
 function renderTicker() {
-  const dispatchCats = new Set(['fire', 'ems', 'traffic']);
-  const roadCats = new Set(['road511', 'winter', 'planned']);
-
-  const dispatch = state.incidents.filter((i) => dispatchCats.has(i.cat)).slice(0, 30);
-  const roads = state.incidents.filter((i) => roadCats.has(i.cat)).slice(0, 30);
+  const pema = state.incidents
+    .filter((i) => i.cat === 'pema' || i.source === 'pema' || i._pema)
+    .slice(0, 25);
+  const power = state.incidents.filter((i) => i.cat === 'outage').slice(0, 30);
+  const traffic = state.incidents
+    .filter((i) =>
+      ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze'].includes(i.cat)
+    )
+    .slice(0, 35);
+  const dispatch = state.incidents
+    .filter((i) => ['fire', 'ems'].includes(i.cat) || (i.cat === 'traffic' && (i.source === 'multi' || i.source === 'webcad' || i.source === 'rss')))
+    .slice(0, 30);
+  // Live dispatch = county CAD (fire/EMS + CAD traffic); keep broad fire/ems
+  const dispatchAll = state.incidents
+    .filter((i) => ['fire', 'ems', 'traffic'].includes(i.cat) && !['road511', 'waze', 'ipaws', 'turnpike', 'outage', 'train', 'pema'].includes(i.cat))
+    .filter((i) => {
+      const s = String(i.source || '');
+      return (
+        s.includes('cad') ||
+        s.includes('rss') ||
+        s === 'multi' ||
+        s === 'webcad' ||
+        s === 'arcgis' ||
+        s.includes('chester') ||
+        s.includes('york') ||
+        s.includes('lanc') ||
+        s.includes('adams') ||
+        s.includes('pike') ||
+        s.includes('mont') ||
+        ['fire', 'ems'].includes(i.cat)
+      );
+    })
+    .slice(0, 30);
   const trains = state.incidents.filter((i) => i.cat === 'train').slice(0, 40);
-  // Waze ticker lists alerts even when the map layer is off so the bar stays useful
-  const waze = state.incidents.filter((i) => i.cat === 'waze').slice(0, 20);
 
+  fillTicker(document.getElementById('ticker-pema'), pema, 'No PEMA significant events in latest report…');
+  fillTicker(document.getElementById('ticker-power'), power, 'No active power outages reported…');
+  fillTicker(document.getElementById('ticker-traffic'), traffic, 'No traffic / road alerts…');
   fillTicker(
-    document.getElementById('ticker-content'),
-    dispatch,
-    'No active fire / EMS / traffic incidents…'
+    document.getElementById('ticker-dispatch'),
+    dispatchAll.length ? dispatchAll : dispatch,
+    'No active fire / EMS / CAD traffic…'
   );
-  fillTicker(
-    document.getElementById('ticker-511'),
-    roads,
-    'No active 511 road / winter / planned events…'
-  );
-  fillTicker(
-    document.getElementById('ticker-train'),
-    trains,
-    'No active regional rail…'
-  );
-  fillTicker(
-    document.getElementById('ticker-waze'),
-    waze,
-    'No Waze alerts right now…'
-  );
+  fillTicker(document.getElementById('ticker-train'), trains, 'No active trains…');
 }
 
 // ---------------------------------------------------------------------
