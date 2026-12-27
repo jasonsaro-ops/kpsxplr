@@ -236,3 +236,21 @@ Plus live CAD RSS already: Montgomery, Lancaster, Pike; HTML CAD: Chester, York;
 **NWS CAP** remains the statewide coverage for all 67 counties via `/overlay/nws`.
 
 Routes: `/county/butler` … `/overlay/county-alerts`
+
+
+---
+
+## Nixle Wire (PA) — v0.12
+
+Nixle does **not** publish a free statewide ZIP directory or open RSS for all agencies.
+
+| Method | Access |
+|--------|--------|
+| `local.nixle.com/{agency}/` HTML | Public — Worker scrapes known PA agencies |
+| `rss.nixle.com/pubs/feeds/latest/{agencyId}/` | Requires Everbridge-issued agency ID |
+| Text ZIP to **888777** | Resident opt-in only |
+
+**Worker:** `GET /overlay/nixle`  
+**Secret (optional):** `NIXLE_AGENCY_IDS=id1,id2` for official RSS  
+
+Seed PA agencies and zips are listed in `nixle-pa-agencies.json` / Worker `NIXLE_PA_AGENCIES`.

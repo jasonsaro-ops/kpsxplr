@@ -138,6 +138,32 @@ const COUNTY_FEEDS = {
   }
 };
 
+
+/** PA Nixle Wire agencies (public local.nixle.com pages).
+ * Official RSS needs per-agency Everbridge IDs (not public).
+ * We scrape agency HTML for recent Wire messages.
+ * Expand this list as more PA agencies are discovered.
+ */
+const NIXLE_PA_AGENCIES = [
+  { slug: 'philadelphia-office-of-emergency-management', name: "Philadelphia Office of Emergency Management", zips: ["19102", "19103", "19107", "19123", "19130"] },
+  { slug: 'west-mifflin-borough', name: "West Mifflin Borough", zips: ["15122"] },
+  { slug: 'shenango-township-ema', name: "Shenango Township EMA", zips: ["16101", "16105"] },
+  { slug: 'sewickley-township-emergency-management-agency', name: "Sewickley Township Emergency Management Agency", zips: ["15642", "15660"] },
+  { slug: 'hempfield-twp-emergency-management-agency', name: "Hempfield Twp. Emergency Management Agency", zips: ["15601", "15642"] },
+  { slug: 'whitehall-township-emergency-management-agency', name: "Whitehall Township Emergency Management Agency", zips: ["18052"] },
+  { slug: 'lehigh-township-police-department', name: "Lehigh Township Police Department", zips: ["18088"] },
+  { slug: 'macungie-police-department', name: "Macungie Police Department", zips: ["18062"] },
+  { slug: 'murrysville-police-department', name: "Murrysville Police Department", zips: ["15644", "15668"] },
+  { slug: 'alburtis-police-department', name: "Alburtis Police Department", zips: ["18011", "18062"] },
+  { slug: 'upper-macungie-township-police-department', name: "Upper Macungie Township Police Department", zips: ["18031", "18062"] },
+  { slug: 'solebury-township-police-department', name: "Solebury Township Police Department", zips: ["18933", "18938"] },
+  { slug: 'lebanon-city-public-safety', name: "Lebanon City Public Safety", zips: ["17042", "17046"] },
+  { slug: 'south-whitehall-township', name: "South Whitehall Township", zips: ["18052", "18101", "18104"] },
+  { slug: 'borough-of-freemansburg', name: "Borough of Freemansburg", zips: ["18015", "18017"] },
+  { slug: 'lower-saucon-pa-alerts', name: "Lower Saucon Pa Alerts", zips: ["18015"] },
+  { slug: 'manor-borough-police-pa', name: "Manor Borough Police PA", zips: ["15642", "15665"] }
+];
+
 const CACHE_SECONDS = {
   county: 90,
   pema: 600,
@@ -358,6 +384,7 @@ export default {
       if (key === 'nws' || key === 'ipaws' || key === 'alerts') return handleNwsAlerts(env, ctx);
       if (key === 'power' || key === 'outages') return handlePowerOutages(env, ctx);
       if (key === 'county-alerts' || key === 'alerts-rss') return handleCountyAlertsOverlay(env, ctx);
+      if (key === 'nixle') return handleNixle(env, ctx);
       const upstream = OVERLAY_URLS[key];
       if (!upstream) {
         return json(
@@ -1394,6 +1421,207 @@ async function handleCountyAlertsOverlay(env, ctx) {
     env,
     180
   );
+}
+
+
+/**
+ * Nixle Wire for Pennsylvania — scrape local.nixle.com agency pages.
+ * Optional: NIXLE_AGENCY_IDS secret = comma-separated Everbridge RSS agency IDs
+ *   for https://rss.nixle.com/pubs/feeds/latest/{id}/
+ */
+async function handleNixle(env, ctx) {
+  const features = [];
+  const seen = new Set();
+
+  // Optional official RSS if agency IDs configured
+  const idCsv = (env && (env.NIXLE_AGENCY_IDS || env.NIXLE_RSS_IDS)) || '';
+  const rssIds = idCsv.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  for (const id of rssIds.slice(0, 30)) {
+    try {
+      const url = `https://rss.nixle.com/pubs/feeds/latest/${id}/`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)', Accept: 'application/rss+xml,application/xml,text/xml' }
+      });
+      if (!res.ok) continue;
+      const xml = await res.text();
+      if (!/<item/i.test(xml)) continue;
+      const items = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
+      for (const item of items.slice(0, 15)) {
+        const title = (item.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || '';
+        const desc = (item.match(/<description>([\s\S]*?)<\/description>/i) || [])[1] || '';
+        const link = (item.match(/<link>([\s\S]*?)<\/link>/i) || [])[1] || '';
+        const pub = (item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) || [])[1] || '';
+        const clean = (s) =>
+          String(s || '')
+            .replace(/<!\[CDATA\[|\]\]>/g, '')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const t = clean(title);
+        const d = clean(desc);
+        if (!t) continue;
+        const key = t.slice(0, 80);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        features.push({
+          type: 'Feature',
+          geometry: null,
+          properties: {
+            eventID: `nixle-rss-${id}-${features.length}`,
+            eventType: t.slice(0, 120),
+            category: classifyAlertTitle(t + ' ' + d),
+            description: d.slice(0, 500),
+            sent: pub,
+            source: 'nixle',
+            channel: 'Nixle RSS',
+            url: clean(link),
+            agencyId: id
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  // Public HTML scrape of known PA agencies (parallel, capped)
+  const list = NIXLE_PA_AGENCIES.slice(0, 25);
+  await Promise.all(
+    list.map(async (ag) => {
+      try {
+        const res = await fetch(`https://local.nixle.com/${ag.slug}/`, {
+          headers: {
+            'User-Agent': 'KPSXPLR/1.0 (public-safety awareness)',
+            Accept: 'text/html'
+          }
+        });
+        if (!res.ok) return;
+        const html = await res.text();
+        // Address zip for geocode bias
+        const zipMatch = html.match(/,\s*PA\s+(\d{5})\b/i);
+        const zip = (ag.zips && ag.zips[0]) || (zipMatch && zipMatch[1]) || null;
+        let lon = null;
+        let lat = null;
+        if (zip) {
+          // rough zip centroid via county map if we only have county; leave null → list-only
+        }
+        const re =
+          /<(?:h2|p)[^>]*class="time"[^>]*>Entered:\s*([^<]+)<\/(?:h2|p)>\s*<p class="headline_agency">([\s\S]*?)<\/p>/gi;
+        let m;
+        let n = 0;
+        while ((m = re.exec(html)) !== null && n < 12) {
+          const when = m[1].trim();
+          let headline = m[2]
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .replace(/More\s*»?\s*$/i, '')
+            .trim();
+          if (!headline || headline.length < 4) continue;
+          const key = ag.slug + '|' + headline.slice(0, 60);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          // Skip very old relative times (years)
+          if (/\d+\s+years?\s+ago/i.test(when)) continue;
+          n++;
+          const cat = classifyAlertTitle(headline);
+          // Place at county centroid if we can guess from zip prefix
+          const coords = nixleZipCentroid(zip || (ag.zips && ag.zips[0]));
+          features.push({
+            type: 'Feature',
+            geometry: coords
+              ? { type: 'Point', coordinates: [coords[0], coords[1]] }
+              : null,
+            properties: {
+              eventID: `nixle-${ag.slug}-${n}`,
+              eventType: headline.slice(0, 120),
+              category: cat,
+              description: `${ag.name} · Entered: ${when}`,
+              municipality: ag.name,
+              countyName: ag.name,
+              address: headline.slice(0, 160),
+              sent: when,
+              source: 'nixle',
+              channel: 'Nixle Wire',
+              url: `https://local.nixle.com/${ag.slug}/`,
+              zips: ag.zips || [],
+              zip: zip,
+              _approx: true
+            }
+          });
+        }
+      } catch (_) {}
+    })
+  );
+
+  return json(
+    {
+      type: 'FeatureCollection',
+      attribution: 'Nixle Wire (local.nixle.com public pages)',
+      note:
+        'Official RSS requires agency IDs from Everbridge. HTML scrape covers known PA agencies. Set NIXLE_AGENCY_IDS for RSS.',
+      agencies: NIXLE_PA_AGENCIES.length,
+      count: features.length,
+      features
+    },
+    200,
+    env,
+    180
+  );
+}
+
+/** Approximate map point from PA ZIP (centroid of common prefixes) */
+function nixleZipCentroid(zip) {
+  if (!zip) return null;
+  const z = String(zip);
+  // coarse regional centroids by ZIP3
+  const map = {
+    '150': [-80.0, 40.45], // Allegheny W
+    '151': [-79.9, 40.35],
+    '152': [-79.99, 40.44], // Pittsburgh
+    '153': [-80.2, 40.1],
+    '154': [-79.7, 39.95],
+    '155': [-78.9, 39.95],
+    '156': [-79.55, 40.3], // Westmoreland
+    '157': [-79.15, 40.6],
+    '158': [-78.7, 41.2],
+    '159': [-78.9, 40.3],
+    '160': [-79.9, 40.85],
+    '161': [-80.35, 41.0], // Lawrence
+    '162': [-79.4, 40.95],
+    '163': [-79.8, 41.5],
+    '164': [-80.1, 41.9],
+    '165': [-80.08, 42.11], // Erie
+    '166': [-78.4, 40.5],
+    '167': [-78.5, 41.8],
+    '168': [-77.85, 40.8],
+    '169': [-77.0, 41.85],
+    '170': [-76.9, 40.3], // Harrisburg area
+    '171': [-76.88, 40.27],
+    '172': [-77.7, 39.95],
+    '173': [-76.8, 39.85],
+    '174': [-76.73, 39.96], // York
+    '175': [-76.25, 40.05],
+    '176': [-76.3, 40.04], // Lancaster
+    '177': [-76.9, 41.25],
+    '178': [-76.6, 40.9],
+    '179': [-76.2, 40.7],
+    '180': [-75.5, 40.65], // Lehigh Valley
+    '181': [-75.48, 40.60],
+    '182': [-75.95, 40.95],
+    '183': [-75.3, 41.1],
+    '184': [-75.5, 41.45],
+    '185': [-75.66, 41.41], // Scranton
+    '186': [-75.9, 41.25],
+    '187': [-75.85, 41.25],
+    '188': [-76.4, 41.85],
+    '189': [-75.15, 40.35], // Bucks
+    '190': [-75.3, 40.05],
+    '191': [-75.16, 39.95], // Philadelphia
+    '193': [-75.65, 39.95],
+    '194': [-75.4, 40.15], // Montco
+    '195': [-75.9, 40.35],
+    '196': [-75.93, 40.34]
+  };
+  const p3 = z.slice(0, 3);
+  return map[p3] || null;
 }
 
 async function handleNwsAlerts(env, ctx) {

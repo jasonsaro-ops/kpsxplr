@@ -1,0 +1,206 @@
+{
+  "agencies": [
+    {
+      "slug": "philadelphia-office-of-emergency-management",
+      "name": "Philadelphia Office of Emergency Management",
+      "address": "",
+      "zips": [
+        "19103",
+        "19107"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/philadelphia-office-of-emergency-management/"
+    },
+    {
+      "slug": "west-mifflin-borough",
+      "name": "West Mifflin Borough",
+      "address": "",
+      "zips": [
+        "15122"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/west-mifflin-borough/"
+    },
+    {
+      "slug": "shenango-township-ema",
+      "name": "Shenango Township EMA",
+      "address": "",
+      "zips": [
+        "16101"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/shenango-township-ema/"
+    },
+    {
+      "slug": "sewickley-township-emergency-management-agency",
+      "name": "Sewickley Township Emergency Management Agency",
+      "address": "",
+      "zips": [],
+      "recent": [],
+      "url": "https://local.nixle.com/sewickley-township-emergency-management-agency/"
+    },
+    {
+      "slug": "hempfield-twp-emergency-management-agency",
+      "name": "Hempfield Twp. Emergency Management Agency",
+      "address": "",
+      "zips": [
+        "15601",
+        "15642"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/hempfield-twp-emergency-management-agency/"
+    },
+    {
+      "slug": "whitehall-township-emergency-management-agency",
+      "name": "Whitehall Township Emergency Management Agency",
+      "address": "",
+      "zips": [
+        "18052"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/whitehall-township-emergency-management-agency/"
+    },
+    {
+      "slug": "lehigh-township-police-department",
+      "name": "Lehigh Township Police Department",
+      "address": "",
+      "zips": [
+        "18088"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/lehigh-township-police-department/"
+    },
+    {
+      "slug": "macungie-police-department",
+      "name": "Macungie Police Department",
+      "address": "",
+      "zips": [
+        "18062"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/macungie-police-department/"
+    },
+    {
+      "slug": "murrysville-police-department",
+      "name": "Murrysville Police Department",
+      "address": "",
+      "zips": [
+        "15644"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/murrysville-police-department/"
+    },
+    {
+      "slug": "alburtis-police-department",
+      "name": "Alburtis Police Department",
+      "address": "",
+      "zips": [
+        "18062"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/alburtis-police-department/"
+    },
+    {
+      "slug": "upper-macungie-township-police-department",
+      "name": "Upper Macungie Township Police Department",
+      "address": "",
+      "zips": [
+        "18062"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/upper-macungie-township-police-department/"
+    },
+    {
+      "slug": "solebury-township-police-department",
+      "name": "Solebury Township Police Department",
+      "address": "",
+      "zips": [],
+      "recent": [],
+      "url": "https://local.nixle.com/solebury-township-police-department/"
+    },
+    {
+      "slug": "lebanon-city-public-safety",
+      "name": "Lebanon City Public Safety",
+      "address": "",
+      "zips": [],
+      "recent": [],
+      "url": "https://local.nixle.com/lebanon-city-public-safety/"
+    },
+    {
+      "slug": "south-whitehall-township",
+      "name": "South Whitehall Township",
+      "address": "",
+      "zips": [
+        "18101",
+        "18052"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/south-whitehall-township/"
+    },
+    {
+      "slug": "borough-of-freemansburg",
+      "name": "Borough of Freemansburg",
+      "address": "",
+      "zips": [
+        "18015"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/borough-of-freemansburg/"
+    },
+    {
+      "slug": "lower-saucon-pa-alerts",
+      "name": "Lower Saucon Pa Alerts",
+      "address": "",
+      "zips": [
+        "18015"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/lower-saucon-pa-alerts/"
+    },
+    {
+      "slug": "manor-borough-police-pa",
+      "name": "Manor Borough Police PA",
+      "address": "",
+      "zips": [
+        "15642"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/manor-borough-police-pa/"
+    },
+    {
+      "slug": "west-amwell-emergency-management",
+      "name": "West Amwell Emergency Management",
+      "address": "",
+      "zips": [
+        "18938"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/west-amwell-emergency-management/"
+    },
+    {
+      "slug": "delaware-township-nj-office-of-emergency-management",
+      "name": "Delaware Township, NJ Office of Emergency Management",
+      "address": "",
+      "zips": [
+        "18938"
+      ],
+      "recent": [],
+      "url": "https://local.nixle.com/delaware-township-nj-office-of-emergency-management/"
+    }
+  ],
+  "zips": [
+    "15122",
+    "15601",
+    "15642",
+    "15644",
+    "16101",
+    "18015",
+    "18052",
+    "18062",
+    "18088",
+    "18101",
+    "18938",
+    "19103",
+    "19107"
+  ]
+}

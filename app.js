@@ -2195,7 +2195,8 @@ async function fetchOverlays() {
     ['trains', 'worker-only', normalizeTrains],
     ['511', 'worker-only', normalizeRoadConditions],
     ['nws', 'worker-only', normalizeIpawsAlerts],
-    ['county-alerts', 'worker-only', normalizeCountyAlerts]
+    ['county-alerts', 'worker-only', normalizeCountyAlerts],
+    ['nixle', 'worker-only', normalizeNixle]
   ];
 
   const results = await Promise.allSettled(
@@ -2308,6 +2309,35 @@ function normalizePowerOutages(fc) {
 
 
 
+
+
+function normalizeNixle(geojson) {
+  const features = (geojson && geojson.features) || [];
+  return features.map((f, i) => {
+    const p = f.properties || {};
+    const coords = f.geometry && f.geometry.coordinates;
+    let lon = null, lat = null;
+    if (coords) { lon = coords[0]; lat = coords[1]; }
+    // List-only OK without coords
+    const title = p.eventType || 'Nixle alert';
+    return {
+      id: p.eventID ? String(p.eventID) : `nixle-${i}`,
+      incidentno: '',
+      type: String(title).slice(0, 120),
+      address: p.address || title,
+      municipality: p.municipality || p.countyName || '',
+      station: '',
+      dispatched: p.sent || '',
+      description: p.description || '',
+      cat: 'nixle',
+      lat, lon,
+      source: 'nixle',
+      url: p.url || '',
+      _approx: !!p._approx,
+      _sortKey: toSortKey(p.sent) || Date.now()
+    };
+  }).filter((x) => x && x.type);
+}
 
 function normalizeCountyAlerts(geojson) {
   const features = (geojson && geojson.features) || [];
@@ -2866,6 +2896,7 @@ function tickerClassFor(cat) {
   if (cat === 'waze') return 'tk-waze';
   if (cat === 'train') return 'tk-train';
   if (cat === 'pema') return 'tk-pema';
+  if (cat === 'nixle') return 'tk-pema';
   if (cat === 'outage') return 'tk-outage';
   if (cat === 'ipaws') return 'tk-traffic';
   return '';
@@ -2930,7 +2961,7 @@ function renderTicker() {
   const power = state.incidents.filter((i) => i.cat === 'outage').slice(0, 30);
   const traffic = state.incidents
     .filter((i) =>
-      ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze'].includes(i.cat)
+      ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze', 'nixle'].includes(i.cat)
     )
     .slice(0, 40);
   // Live Dispatch = county CAD fire/EMS/traffic (exclude pure overlay sources)
