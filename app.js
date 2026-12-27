@@ -527,6 +527,14 @@ function setActiveCounty(id, opts) {
 
   renderMarkers();
   renderFeedList();
+      try { renderAlertsList(); } catch (_) {}
+
+  // Map is half-width inside .map-stage — fix Leaflet size after layout
+  requestAnimationFrame(() => {
+    try {
+      if (state.map) state.map.invalidateSize({ animate: false });
+    } catch (_) {}
+  });
   renderStats();
 }
 
@@ -2249,6 +2257,7 @@ function paintAfterMerge() {
   try { renderMarkers(); } catch (_) {}
   try { renderStats(); } catch (_) {}
   try { renderFeedList(); } catch (_) {}
+  try { renderAlertsList(); } catch (_) {}
   try { renderTicker(); } catch (_) {}
   try { updateBadge(); } catch (_) {}
 }
@@ -2595,8 +2604,9 @@ async function refreshAll() {
   if (!state.isDemo) detectAndAlertNewIncidents(combined);
   state.incidents = combined;
 
-  // Kick ticker + map from CAD immediately
+  // Kick ticker + alerts + map from CAD immediately
   try { renderTicker(); } catch (_) {}
+  try { renderAlertsList(); } catch (_) {}
 
   // Parallel: ticker overlays + PEMA (do not serialize behind PDF parse)
   const [overlaySettled, pemaSettled] = await Promise.allSettled([
@@ -2614,6 +2624,7 @@ async function refreshAll() {
     console.warn('[kpsxplr] PEMA merge failed', pemaSettled.reason);
   }
   try { renderTicker(); } catch (_) {}
+  try { renderAlertsList(); } catch (_) {}
 
   if (activeSource === 'arcgis' || activeSource === 'rss' || activeSource === 'webcad' || activeSource === 'multi') {
     if (activeSource === 'webcad') setSourceStatus('rss', 'live');
@@ -2649,6 +2660,7 @@ async function refreshAll() {
   try { renderMarkers(); } catch (err) { console.warn('[kpsxplr] renderMarkers', err); }
   try { renderStats(); } catch (err) { console.warn('[kpsxplr] renderStats', err); }
   try { renderFeedList(); } catch (err) { console.warn('[kpsxplr] renderFeedList', err); }
+  try { renderAlertsList(); } catch (err) { console.warn('[kpsxplr] renderAlertsList', err); }
   try { renderTicker(); } catch (err) { console.warn('[kpsxplr] renderTicker', err); }
   try { updateBadge(); } catch (err) { /* ignore */ }
 
@@ -2664,21 +2676,13 @@ async function refreshAll() {
 
   // Re-assert layout after paint (guards against transient grid collapse)
   requestAnimationFrame(() => {
-    const main = document.querySelector('main.grid');
     const feed = document.querySelector('.feed-rail');
     const stack = document.querySelector('.ticker-stack');
-    if (main && window.innerWidth > 980) {
-      main.style.gridTemplateColumns = '220px minmax(0, 1fr) 360px';
-      main.style.gridTemplateAreas = '"rail map feed"';
-    }
-    if (feed) {
-      feed.style.display = 'flex';
-      if (window.innerWidth > 980) {
-        feed.style.width = '360px';
-        feed.style.maxWidth = '360px';
-      }
-    }
+    if (feed) feed.style.display = 'flex';
     if (stack) stack.style.display = 'flex';
+    try {
+      if (state.map) state.map.invalidateSize({ animate: false });
+    } catch (_) {}
   });
 
   // 4) Geocode remaining RSS addresses in background (pins fill in progressively)
@@ -2687,6 +2691,7 @@ async function refreshAll() {
       .then(() => {
         renderMarkers();
         renderFeedList();
+        try { renderAlertsList(); } catch (_) {}
         updateBadge();
       })
       .catch((err) => console.warn('[kpsxplr] geocode batch failed', err));
@@ -2949,6 +2954,182 @@ function renderTicker() {
   fillTicker(document.getElementById('ticker-train'), trains, 'No active trains…');
 }
 
+
+// ---------------------------------------------------------------------
+// TEXT ALERTS COLUMN + FLOATING READER
+// ---------------------------------------------------------------------
+function alertSortKey(inc) {
+  if (inc && inc._sortKey != null && Number(inc._sortKey) > 0) return Number(inc._sortKey);
+  const t = toSortKey(inc && (inc.dispatched || inc.sent || inc.ends));
+  return t || 0;
+}
+
+function formatAlertWhen(inc) {
+  const raw = inc.dispatched || inc.sent || '';
+  if (!raw) return '';
+  try {
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) {
+      return d.toLocaleString('en-US', {
+        month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit'
+      });
+    }
+  } catch (_) {}
+  return String(raw).slice(0, 18);
+}
+
+function alertBodyText(inc) {
+  const parts = [];
+  if (inc.description) parts.push(String(inc.description).trim());
+  if (inc.address && (!inc.description || !String(inc.description).includes(inc.address))) {
+    parts.push(String(inc.address).trim());
+  }
+  if (inc.nature && inc.nature !== inc.type) parts.push(String(inc.nature).trim());
+  if (inc.instruction) parts.push(String(inc.instruction).trim());
+  if (!parts.length) parts.push('(No additional text for this alert.)');
+  return parts.join('\n\n');
+}
+
+function renderAlertsList() {
+  const el = document.getElementById('alerts-list');
+  const countEl = document.getElementById('alerts-count');
+  if (!el) return;
+
+  let list = (state.incidents || []).slice();
+  // County filter
+  if (state.activeCounty && state.activeCounty !== 'all') {
+    list = list.filter((i) => !i.county || i.county === state.activeCounty);
+  }
+  // Category filter (same as feed)
+  if (state.activeFilter && state.activeFilter !== 'all') {
+    list = list.filter((i) => i.cat === state.activeFilter);
+  }
+
+  list.sort((a, b) => alertSortKey(b) - alertSortKey(a));
+
+  if (countEl) countEl.textContent = String(list.length) + (list.length === 1 ? ' alert' : ' alerts');
+
+  if (!list.length) {
+    el.innerHTML = '<div class="alerts-empty">No active text alerts for this filter…</div>';
+    return;
+  }
+
+  // Cap DOM size for performance; full set still on map/feed
+  const maxRows = 200;
+  const shown = list.slice(0, maxRows);
+  const selected = state.selectedAlertId || state.expandedId || null;
+
+  el.innerHTML = shown.map((inc) => {
+    const cat = escapeHtml(inc.cat || 'other');
+    const title = escapeHtml(inc.type || inc.nature || 'Alert');
+    const meta = escapeHtml(
+      [inc.municipality, inc.address].filter(Boolean).join(' · ').slice(0, 140)
+    );
+    const src = escapeHtml(String(inc.source || inc.cat || '').toUpperCase());
+    const when = escapeHtml(formatAlertWhen(inc));
+    const active = selected && String(selected) === String(inc.id) ? ' active' : '';
+    return (
+      `<button type="button" class="alert-row${active}" data-alert-id="${escapeHtml(String(inc.id))}">` +
+      `<div class="ar-top"><span class="ar-cat ${cat}">${cat}</span>` +
+      (when ? `<span class="ar-time">${when}</span>` : '') +
+      `</div>` +
+      `<div class="ar-title">${title}</div>` +
+      (meta ? `<div class="ar-meta">${meta}</div>` : '') +
+      (src ? `<div class="ar-src">${src}</div>` : '') +
+      `</button>`
+    );
+  }).join('') + (list.length > maxRows
+    ? `<div class="alerts-empty">Showing ${maxRows} of ${list.length}…</div>`
+    : '');
+
+  el.querySelectorAll('.alert-row[data-alert-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-alert-id');
+      openAlertModal(id);
+    });
+  });
+}
+
+function openAlertModal(id) {
+  const inc = (state.incidents || []).find((i) => String(i.id) === String(id));
+  if (!inc) return;
+  state.selectedAlertId = String(id);
+
+  const backdrop = document.getElementById('alert-modal');
+  const titleEl = document.getElementById('alert-modal-title');
+  const metaEl = document.getElementById('alert-modal-meta');
+  const bodyEl = document.getElementById('alert-modal-body');
+  const actionsEl = document.getElementById('alert-modal-actions');
+  if (!backdrop || !titleEl || !metaEl || !bodyEl || !actionsEl) return;
+
+  titleEl.textContent = inc.type || inc.nature || 'Alert';
+  const metaBits = [];
+  if (inc.cat) metaBits.push(`<span>CAT ${escapeHtml(String(inc.cat).toUpperCase())}</span>`);
+  if (inc.source) metaBits.push(`<span>SRC ${escapeHtml(String(inc.source).toUpperCase())}</span>`);
+  if (inc.county || inc.municipality) {
+    metaBits.push(`<span>${escapeHtml(String(inc.municipality || inc.county || '').toUpperCase())}</span>`);
+  }
+  const when = formatAlertWhen(inc);
+  if (when) metaBits.push(`<span>${escapeHtml(when)}</span>`);
+  if (inc.severity) metaBits.push(`<span>SEV ${escapeHtml(String(inc.severity))}</span>`);
+  metaEl.innerHTML = metaBits.join('');
+
+  bodyEl.textContent = alertBodyText(inc);
+
+  const actions = [];
+  if (inc.lat != null && inc.lon != null && state.map) {
+    actions.push(`<button type="button" id="alert-modal-zoom">Zoom on map</button>`);
+  }
+  if (inc.url) {
+    actions.push(`<a href="${escapeHtml(inc.url)}" target="_blank" rel="noopener noreferrer">Open source</a>`);
+  }
+  actions.push(`<button type="button" id="alert-modal-close-2">Close</button>`);
+  actionsEl.innerHTML = actions.join('');
+
+  const zoomBtn = document.getElementById('alert-modal-zoom');
+  if (zoomBtn) {
+    zoomBtn.addEventListener('click', () => {
+      if (state.map && inc.lat != null && inc.lon != null) {
+        state.map.setView([inc.lat, inc.lon], Math.max(state.map.getZoom(), 11), { animate: true });
+      }
+      try { selectIncident(String(inc.id)); } catch (_) {}
+    });
+  }
+  const c2 = document.getElementById('alert-modal-close-2');
+  if (c2) c2.addEventListener('click', closeAlertModal);
+
+  backdrop.hidden = false;
+  backdrop.classList.add('open');
+  // Highlight row
+  try { renderAlertsList(); } catch (_) {}
+  try { selectIncident(String(inc.id)); } catch (_) {}
+}
+
+function closeAlertModal() {
+  const backdrop = document.getElementById('alert-modal');
+  if (backdrop) {
+    backdrop.classList.remove('open');
+    backdrop.hidden = true;
+  }
+  state.selectedAlertId = null;
+  try { renderAlertsList(); } catch (_) {}
+}
+
+function initAlertModal() {
+  const backdrop = document.getElementById('alert-modal');
+  const closeBtn = document.getElementById('alert-modal-close');
+  if (closeBtn) closeBtn.addEventListener('click', closeAlertModal);
+  if (backdrop) {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeAlertModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAlertModal();
+  });
+}
+
 // ---------------------------------------------------------------------
 // FILTERS
 // ---------------------------------------------------------------------
@@ -2964,6 +3145,7 @@ function initFilters() {
       });
       renderMarkers();
       renderFeedList();
+      try { renderAlertsList(); } catch (_) {}
     });
   });
 
