@@ -626,7 +626,13 @@ async function fetchPemaMajors() {
   const base = CONFIG.sources.worker && CONFIG.sources.worker.baseUrl;
   if (!base) return [];
   try {
-    const res = await fetch(`${base.replace(/\/$/, '')}/pema`, { cache: 'no-store' });
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+    const res = await fetch(`${base.replace(/\/$/, '')}/pema`, {
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (timer) clearTimeout(timer);
     if (!res.ok) throw new Error('pema ' + res.status);
     const data = await res.json();
     const events = data.significantEvents || [];
@@ -1994,13 +2000,19 @@ function overlayCandidateUrls(key, upstreamUrl) {
   return list;
 }
 
-async function fetchJsonOverlay(key, upstreamUrl) {
+async function fetchJsonOverlay(key, upstreamUrl, timeoutMs) {
   const candidates = overlayCandidateUrls(key, upstreamUrl);
+  const limit = timeoutMs == null ? 8000 : timeoutMs;
   let lastErr = null;
   for (const url of candidates) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), limit) : null;
     try {
       const sep = url.includes('?') ? '&' : '?';
-      const res = await fetch(url + sep + '_ts=' + Date.now(), { cache: 'no-store' });
+      const res = await fetch(url + sep + '_ts=' + Date.now(), {
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const text = await res.text();
       const cleaned = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -2009,6 +2021,8 @@ async function fetchJsonOverlay(key, upstreamUrl) {
       return data;
     } catch (err) {
       lastErr = err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw lastErr || new Error('overlay fetch failed: ' + key);
@@ -2167,26 +2181,16 @@ async function fetchSlowOverlays() {
 }
 
 async function fetchOverlays() {
-  const urls = CONFIG.sources.overlays || {};
-  // Fast overlays (quick JSON) — always on the critical refresh path
+  // Ticker-critical Worker JSON only — short timeout, no CORS proxy chain
   const jobs = [
     ['power', 'worker-only', normalizePowerOutages],
-    ['road', urls.roadConditions, normalizeRoadConditions],
-    ['winter', urls.winterConditions, normalizeWinterConditions],
-    ['events', urls.plannedEvents, normalizePlannedEvents],
-    ['trains', 'worker-only', normalizeTrains], // Worker: SEPTA + Amtrak
-    ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
-    ['wazeJams', urls.wazeJams, normalizeWazeJams],
+    ['trains', 'worker-only', normalizeTrains],
     ['511', 'worker-only', normalizeRoadConditions],
     ['nws', 'worker-only', normalizeIpawsAlerts]
   ];
-  // Slow scrapers are loaded separately via fetchSlowOverlays()
-  void urls;
 
   const results = await Promise.allSettled(
-    jobs.map(([key, upstream]) =>
-      upstream ? fetchJsonOverlay(key, upstream) : Promise.resolve(null)
-    )
+    jobs.map(([key, upstream]) => fetchJsonOverlay(key, upstream, 7000))
   );
 
   const items = [];
@@ -2204,6 +2208,48 @@ async function fetchOverlays() {
     }
   });
   return items;
+}
+
+/** Montco GIS / Waze — deferred so tickers are not blocked by CORS proxies */
+async function fetchDeferredOverlays() {
+  const urls = CONFIG.sources.overlays || {};
+  const jobs = [
+    ['road', urls.roadConditions, normalizeRoadConditions],
+    ['winter', urls.winterConditions, normalizeWinterConditions],
+    ['events', urls.plannedEvents, normalizePlannedEvents],
+    ['wazeAlerts', urls.wazeAlerts, normalizeWazeAlerts],
+    ['wazeJams', urls.wazeJams, normalizeWazeJams]
+  ].filter((j) => j[1]);
+
+  const results = await Promise.allSettled(
+    jobs.map(([key, upstream]) => fetchJsonOverlay(key, upstream, 10000))
+  );
+  const items = [];
+  results.forEach((result, i) => {
+    if (result.status !== 'fulfilled' || !result.value) return;
+    try {
+      items.push(...jobs[i][2](result.value));
+    } catch (_) {}
+  });
+  return items;
+}
+
+function mergeIncidentsIncremental(extra) {
+  if (!extra || !extra.length) return false;
+  const ids = new Set(state.incidents.map((i) => i.id));
+  const add = extra.filter((i) => i && i.id && !ids.has(i.id));
+  if (!add.length) return false;
+  state.incidents = state.incidents.concat(add);
+  state.incidents.sort(compareFeedOrder);
+  return true;
+}
+
+function paintAfterMerge() {
+  try { renderMarkers(); } catch (_) {}
+  try { renderStats(); } catch (_) {}
+  try { renderFeedList(); } catch (_) {}
+  try { renderTicker(); } catch (_) {}
+  try { updateBadge(); } catch (_) {}
 }
 
 function normalizePowerOutages(fc) {
@@ -2491,26 +2537,7 @@ async function refreshAll() {
     }
   }
 
-  // 4) Merge county overlays (outages + 511) — never block CAD if they fail.
-  try {
-    const overlayItems = await fetchOverlays();
-    if (overlayItems && overlayItems.length) {
-      combined = combined.concat(overlayItems);
-    }
-  } catch (err) {
-    console.warn('[kpsxplr] overlay fetch failed', err);
-  }
-
-  // 5) PEMA daily significant events (majors) — Worker parses latest PDF
-  try {
-    const pemaItems = await fetchPemaMajors();
-    if (pemaItems && pemaItems.length) {
-      combined = combined.concat(pemaItems);
-    }
-  } catch (err) {
-    console.warn('[kpsxplr] PEMA merge failed', err);
-  }
-
+  // First paint ASAP with CAD only so Live Dispatch ticker is not empty
   if (combined.length === 0 && CONFIG.demoAfterFailedSources) {
     combined = getDemoIncidents();
     activeSource = 'demo';
@@ -2518,10 +2545,8 @@ async function refreshAll() {
   } else {
     state.isDemo = false;
   }
-
   state.activeIncidentSource = activeSource;
 
-  // Apply any cached geocodes before first paint (skip when Worker already geocoded)
   if (activeSource === 'rss' || activeSource === 'webcad') {
     loadGeocodeCacheFromStorage();
     for (const inc of combined) {
@@ -2536,12 +2561,28 @@ async function refreshAll() {
   }
 
   combined.sort(compareFeedOrder);
-
-  if (!state.isDemo) {
-    detectAndAlertNewIncidents(combined);
-  }
-
+  if (!state.isDemo) detectAndAlertNewIncidents(combined);
   state.incidents = combined;
+
+  // Kick ticker + map from CAD immediately
+  try { renderTicker(); } catch (_) {}
+
+  // Parallel: ticker overlays + PEMA (do not serialize behind PDF parse)
+  const [overlaySettled, pemaSettled] = await Promise.allSettled([
+    fetchOverlays(),
+    fetchPemaMajors()
+  ]);
+  if (overlaySettled.status === 'fulfilled' && overlaySettled.value && overlaySettled.value.length) {
+    mergeIncidentsIncremental(overlaySettled.value);
+  } else if (overlaySettled.status === 'rejected') {
+    console.warn('[kpsxplr] overlay fetch failed', overlaySettled.reason);
+  }
+  if (pemaSettled.status === 'fulfilled' && pemaSettled.value && pemaSettled.value.length) {
+    mergeIncidentsIncremental(pemaSettled.value);
+  } else if (pemaSettled.status === 'rejected') {
+    console.warn('[kpsxplr] PEMA merge failed', pemaSettled.reason);
+  }
+  try { renderTicker(); } catch (_) {}
 
   if (activeSource === 'arcgis' || activeSource === 'rss' || activeSource === 'webcad' || activeSource === 'multi') {
     if (activeSource === 'webcad') setSourceStatus('rss', 'live');
@@ -2620,20 +2661,18 @@ async function refreshAll() {
       .catch((err) => console.warn('[kpsxplr] geocode batch failed', err));
   }
 
-  // 5) Slow scrapers (Crimewatch / PIRR / Turnpike) after first paint
-  fetchSlowOverlays()
-    .then((slow) => {
-      if (!slow || !slow.length) return;
-      const ids = new Set(state.incidents.map((i) => i.id));
-      const add = slow.filter((i) => i && i.id && !ids.has(i.id));
-      if (!add.length) return;
-      state.incidents = state.incidents.concat(add);
-      state.incidents.sort(compareFeedOrder);
-      try { renderMarkers(); } catch (_) {}
-      try { renderStats(); } catch (_) {}
-      try { renderFeedList(); } catch (_) {}
+  // Deferred: Montco GIS / Waze (CORS proxies) + scrapers — keep tickers snappy
+  Promise.allSettled([fetchDeferredOverlays(), fetchSlowOverlays()])
+    .then((results) => {
+      let changed = false;
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value && r.value.length) {
+          if (mergeIncidentsIncremental(r.value)) changed = true;
+        }
+      }
+      if (changed) paintAfterMerge();
     })
-    .catch((err) => console.warn('[kpsxplr] slow overlays', err));
+    .catch((err) => console.warn('[kpsxplr] deferred overlays', err));
 }
 
 // ---------------------------------------------------------------------
@@ -2845,6 +2884,10 @@ function fillTicker(el, items, emptyMsg) {
 }
 
 function renderTicker() {
+  const overlayCats = new Set([
+    'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze', 'outage', 'train', 'pema'
+  ]);
+
   const pema = state.incidents
     .filter((i) => i.cat === 'pema' || i.source === 'pema' || i._pema)
     .slice(0, 25);
@@ -2853,41 +2896,25 @@ function renderTicker() {
     .filter((i) =>
       ['traffic', 'road511', 'winter', 'planned', 'turnpike', 'ipaws', 'waze'].includes(i.cat)
     )
-    .slice(0, 35);
+    .slice(0, 40);
+  // Live Dispatch = county CAD fire/EMS/traffic (exclude pure overlay sources)
   const dispatch = state.incidents
-    .filter((i) => ['fire', 'ems'].includes(i.cat) || (i.cat === 'traffic' && (i.source === 'multi' || i.source === 'webcad' || i.source === 'rss')))
-    .slice(0, 30);
-  // Live dispatch = county CAD (fire/EMS + CAD traffic); keep broad fire/ems
-  const dispatchAll = state.incidents
-    .filter((i) => ['fire', 'ems', 'traffic'].includes(i.cat) && !['road511', 'waze', 'ipaws', 'turnpike', 'outage', 'train', 'pema'].includes(i.cat))
     .filter((i) => {
+      if (!['fire', 'ems', 'traffic'].includes(i.cat)) return false;
+      if (overlayCats.has(i.cat) && i.cat !== 'traffic') return false;
       const s = String(i.source || '');
-      return (
-        s.includes('cad') ||
-        s.includes('rss') ||
-        s === 'multi' ||
-        s === 'webcad' ||
-        s === 'arcgis' ||
-        s.includes('chester') ||
-        s.includes('york') ||
-        s.includes('lanc') ||
-        s.includes('adams') ||
-        s.includes('pike') ||
-        s.includes('mont') ||
-        ['fire', 'ems'].includes(i.cat)
-      );
+      if (['outage', 'train', 'pema', 'waze', 'road', 'winter', 'planned', '511', 'nws', 'turnpike'].includes(s)) {
+        return false;
+      }
+      return true;
     })
-    .slice(0, 30);
+    .slice(0, 40);
   const trains = state.incidents.filter((i) => i.cat === 'train').slice(0, 40);
 
   fillTicker(document.getElementById('ticker-pema'), pema, 'No PEMA significant events in latest report…');
   fillTicker(document.getElementById('ticker-power'), power, 'No active power outages reported…');
   fillTicker(document.getElementById('ticker-traffic'), traffic, 'No traffic / road alerts…');
-  fillTicker(
-    document.getElementById('ticker-dispatch'),
-    dispatchAll.length ? dispatchAll : dispatch,
-    'No active fire / EMS / CAD traffic…'
-  );
+  fillTicker(document.getElementById('ticker-dispatch'), dispatch, 'No active fire / EMS / CAD traffic…');
   fillTicker(document.getElementById('ticker-train'), trains, 'No active trains…');
 }
 
