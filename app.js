@@ -166,7 +166,11 @@ const OUTAGE_SEVERITY_COLORS = {
 const state = {
   incidents: [],       // normalized incident objects currently displayed
   markers: new Map(),  // id -> Leaflet marker
-  activeFilter: 'all',       // category: all | fire | ems | traffic
+  activeFilter: 'all',
+  alertsSort: 'date-desc',
+  alertsAgeDays: 7,
+  alertsAgency: 'all',
+  selectedAlertId: null,
   unitStatusFilter: 'all',   // unit status: all | enroute | arrived | dispatched | other
   selectedId: null,
   sourceStatus: { arcgis: 'connecting', rss: 'connecting', oos: 'connecting' },
@@ -213,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initAudioToggle();
   initCrestRefresh();
   initAlertModal();
+  initAlertsToolbar();
   // Fast path: paint CAD immediately; polygons + heavy overlays load in parallel
   refreshAll();
   loadCountyPolygons().catch((e) => console.warn('[kpsxplr] counties geojson', e));
@@ -2314,28 +2319,34 @@ function normalizePowerOutages(fc) {
 
 function normalizeNixle(geojson) {
   const features = (geojson && geojson.features) || [];
+  const maxAge = 14 * 864e5; // hard drop older than 14d even if Worker slips
   return features.map((f, i) => {
     const p = f.properties || {};
     const coords = f.geometry && f.geometry.coordinates;
     let lon = null, lat = null;
     if (coords) { lon = coords[0]; lat = coords[1]; }
-    // List-only OK without coords
-    const title = p.eventType || 'Nixle alert';
+    const title = cleanAlertText(p.eventType || 'Nixle alert');
+    const sent = p.sent || '';
+    const sortKey = relativeOrDateToMs(sent);
+    // Drop ancient relative posts (years/months)
+    if (/year|month/i.test(String(sent))) return null;
+    if (sortKey && Date.now() - sortKey > maxAge) return null;
     return {
       id: p.eventID ? String(p.eventID) : `nixle-${i}`,
       incidentno: '',
       type: String(title).slice(0, 120),
-      address: p.address || title,
+      address: cleanAlertText(p.address || title),
       municipality: p.municipality || p.countyName || '',
       station: '',
-      dispatched: p.sent || '',
-      description: p.description || '',
+      dispatched: sent,
+      description: cleanAlertText(p.description || ''),
       cat: 'nixle',
       lat, lon,
       source: 'nixle',
+      agency: p.municipality || p.countyName || 'Nixle',
       url: p.url || '',
       _approx: !!p._approx,
-      _sortKey: toSortKey(p.sent) || Date.now()
+      _sortKey: sortKey || Date.now()
     };
   }).filter((x) => x && x.type);
 }
@@ -2993,9 +3004,51 @@ function renderTicker() {
 // ---------------------------------------------------------------------
 // TEXT ALERTS COLUMN + FLOATING READER
 // ---------------------------------------------------------------------
+
+/** Parse absolute dates or Nixle-style relative ("3 days ago", "2 years, 7 months") → epoch ms */
+function relativeOrDateToMs(raw) {
+  if (raw == null || raw === '') return 0;
+  const s = String(raw).trim();
+  const abs = Date.parse(s);
+  if (!isNaN(abs)) return abs;
+  let ms = 0;
+  const y = s.match(/(\d+)\s*years?/i);
+  const mo = s.match(/(\d+)\s*months?/i);
+  const w = s.match(/(\d+)\s*weeks?/i);
+  const d = s.match(/(\d+)\s*days?/i);
+  const h = s.match(/(\d+)\s*hours?/i);
+  const mi = s.match(/(\d+)\s*min/i);
+  if (y) ms += Number(y[1]) * 365.25 * 864e5;
+  if (mo) ms += Number(mo[1]) * 30.4 * 864e5;
+  if (w) ms += Number(w[1]) * 7 * 864e5;
+  if (d) ms += Number(d[1]) * 864e5;
+  if (h) ms += Number(h[1]) * 3600e3;
+  if (mi) ms += Number(mi[1]) * 60e3;
+  if (ms > 0) return Date.now() - ms;
+  if (/just now|moments? ago|seconds? ago/i.test(s)) return Date.now();
+  return 0;
+}
+
+function alertAgeMs(inc) {
+  if (inc && inc._sortKey != null && Number(inc._sortKey) > 1e11) return Number(inc._sortKey);
+  return relativeOrDateToMs(inc && (inc.dispatched || inc.sent || ''));
+}
+
+function cleanAlertText(s) {
+  return String(s || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&raquo;/gi, '')
+    .replace(/&laquo;/gi, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#\d+;/g, ' ')
+    .replace(/More\s*»?\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function alertSortKey(inc) {
-  if (inc && inc._sortKey != null && Number(inc._sortKey) > 0) return Number(inc._sortKey);
-  const t = toSortKey(inc && (inc.dispatched || inc.sent || inc.ends));
+  const t = alertAgeMs(inc);
   return t || 0;
 }
 
@@ -3004,14 +3057,15 @@ function formatAlertWhen(inc) {
   if (!raw) return '';
   try {
     const d = new Date(raw);
-    if (!isNaN(d.getTime())) {
+    if (!isNaN(d.getTime()) && d.getFullYear() > 2000) {
       return d.toLocaleString('en-US', {
         month: 'short', day: 'numeric',
         hour: 'numeric', minute: '2-digit'
       });
     }
   } catch (_) {}
-  return String(raw).slice(0, 18);
+  // Relative Nixle strings already human-readable
+  return String(raw).replace(/\s+ago$/i, ' ago').slice(0, 24);
 }
 
 function alertBodyText(inc) {
@@ -3024,6 +3078,41 @@ function alertBodyText(inc) {
   if (inc.instruction) parts.push(String(inc.instruction).trim());
   if (!parts.length) parts.push('(No additional text for this alert.)');
   return parts.join('\n\n');
+}
+
+function agencyLabel(inc) {
+  return (
+    inc.agency ||
+    inc.municipality ||
+    (inc.source && String(inc.source).toUpperCase()) ||
+    (inc.cat && String(inc.cat).toUpperCase()) ||
+    'Unknown'
+  );
+}
+
+function rebuildAgencyDropdown(list) {
+  const sel = document.getElementById('alerts-agency');
+  if (!sel) return;
+  const current = state.alertsAgency || 'all';
+  const names = [...new Set(list.map(agencyLabel).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+  const opts =
+    `<option value="all">All agencies (${names.length})</option>` +
+    names
+      .map(
+        (n) =>
+          `<option value="${escapeHtml(n)}"${n === current ? ' selected' : ''}>${escapeHtml(n)}</option>`
+      )
+      .join('');
+  // Preserve selection if still valid
+  sel.innerHTML = opts;
+  if (current !== 'all' && !names.includes(current)) {
+    state.alertsAgency = 'all';
+    sel.value = 'all';
+  } else {
+    sel.value = current;
+  }
 }
 
 function renderAlertsList() {
@@ -3041,42 +3130,77 @@ function renderAlertsList() {
     list = list.filter((i) => i.cat === state.activeFilter);
   }
 
-  list.sort((a, b) => alertSortKey(b) - alertSortKey(a));
+  // Age filter (default 7 days) — uses absolute or relative times
+  const ageDays = Number(state.alertsAgeDays);
+  if (ageDays && ageDays > 0) {
+    const cutoff = Date.now() - ageDays * 864e5;
+    list = list.filter((i) => {
+      const t = alertSortKey(i);
+      // Unknown age: keep only non-nixle (live CAD often lacks parseable time)
+      if (!t) return i.cat !== 'nixle' && i.source !== 'nixle';
+      return t >= cutoff;
+    });
+  }
+
+  // Rebuild agency list from age/county-filtered set
+  rebuildAgencyDropdown(list);
+
+  if (state.alertsAgency && state.alertsAgency !== 'all') {
+    list = list.filter((i) => agencyLabel(i) === state.alertsAgency);
+  }
+
+  const sort = state.alertsSort || 'date-desc';
+  if (sort === 'agency') {
+    list.sort((a, b) => {
+      const aa = agencyLabel(a).localeCompare(agencyLabel(b), undefined, { sensitivity: 'base' });
+      if (aa) return aa;
+      return alertSortKey(b) - alertSortKey(a);
+    });
+  } else if (sort === 'date-asc') {
+    list.sort((a, b) => alertSortKey(a) - alertSortKey(b));
+  } else {
+    list.sort((a, b) => alertSortKey(b) - alertSortKey(a));
+  }
 
   if (countEl) countEl.textContent = String(list.length) + (list.length === 1 ? ' alert' : ' alerts');
 
   if (!list.length) {
-    el.innerHTML = '<div class="alerts-empty">No active text alerts for this filter…</div>';
+    el.innerHTML = '<div class="alerts-empty">No alerts for this sort / age / agency filter…</div>';
     return;
   }
 
-  // Cap DOM size for performance; full set still on map/feed
   const maxRows = 200;
   const shown = list.slice(0, maxRows);
   const selected = state.selectedAlertId || state.expandedId || null;
 
-  el.innerHTML = shown.map((inc) => {
-    const cat = escapeHtml(inc.cat || 'other');
-    const title = escapeHtml(inc.type || inc.nature || 'Alert');
-    const meta = escapeHtml(
-      [inc.municipality, inc.address].filter(Boolean).join(' · ').slice(0, 140)
-    );
-    const src = escapeHtml(String(inc.source || inc.cat || '').toUpperCase());
-    const when = escapeHtml(formatAlertWhen(inc));
-    const active = selected && String(selected) === String(inc.id) ? ' active' : '';
-    return (
-      `<button type="button" class="alert-row${active}" data-alert-id="${escapeHtml(String(inc.id))}">` +
-      `<div class="ar-top"><span class="ar-cat ${cat}">${cat}</span>` +
-      (when ? `<span class="ar-time">${when}</span>` : '') +
-      `</div>` +
-      `<div class="ar-title">${title}</div>` +
-      (meta ? `<div class="ar-meta">${meta}</div>` : '') +
-      (src ? `<div class="ar-src">${src}</div>` : '') +
-      `</button>`
-    );
-  }).join('') + (list.length > maxRows
-    ? `<div class="alerts-empty">Showing ${maxRows} of ${list.length}…</div>`
-    : '');
+  el.innerHTML =
+    shown
+      .map((inc) => {
+        const cat = escapeHtml(inc.cat || 'other');
+        const title = escapeHtml(cleanAlertText(inc.type || inc.nature || 'Alert'));
+        const agency = escapeHtml(agencyLabel(inc));
+        const meta = escapeHtml(
+          cleanAlertText([inc.address].filter(Boolean).join(' · ').slice(0, 140))
+        );
+        const src = escapeHtml(String(inc.source || inc.cat || '').toUpperCase());
+        const when = escapeHtml(formatAlertWhen(inc));
+        const active = selected && String(selected) === String(inc.id) ? ' active' : '';
+        return (
+          `<button type="button" class="alert-row${active}" data-alert-id="${escapeHtml(String(inc.id))}">` +
+          `<div class="ar-top"><span class="ar-cat ${cat}">${cat}</span>` +
+          (when ? `<span class="ar-time">${when}</span>` : '') +
+          `</div>` +
+          `<div class="ar-title">${title}</div>` +
+          (agency ? `<div class="ar-meta">${agency}</div>` : '') +
+          (meta ? `<div class="ar-meta">${meta}</div>` : '') +
+          (src ? `<div class="ar-src">${src}</div>` : '') +
+          `</button>`
+        );
+      })
+      .join('') +
+    (list.length > maxRows
+      ? `<div class="alerts-empty">Showing ${maxRows} of ${list.length}…</div>`
+      : '');
 
   el.querySelectorAll('.alert-row[data-alert-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3085,6 +3209,35 @@ function renderAlertsList() {
     });
   });
 }
+
+function initAlertsToolbar() {
+  const sortEl = document.getElementById('alerts-sort');
+  const ageEl = document.getElementById('alerts-age');
+  const agencyEl = document.getElementById('alerts-agency');
+  if (sortEl && !sortEl.dataset.bound) {
+    sortEl.dataset.bound = '1';
+    sortEl.addEventListener('change', () => {
+      state.alertsSort = sortEl.value || 'date-desc';
+      renderAlertsList();
+    });
+  }
+  if (ageEl && !ageEl.dataset.bound) {
+    ageEl.dataset.bound = '1';
+    ageEl.addEventListener('change', () => {
+      const v = ageEl.value;
+      state.alertsAgeDays = v === 'all' ? 0 : Number(v) || 7;
+      renderAlertsList();
+    });
+  }
+  if (agencyEl && !agencyEl.dataset.bound) {
+    agencyEl.dataset.bound = '1';
+    agencyEl.addEventListener('change', () => {
+      state.alertsAgency = agencyEl.value || 'all';
+      renderAlertsList();
+    });
+  }
+}
+
 
 function openAlertModal(id) {
   const inc = (state.incidents || []).find((i) => String(i.id) === String(id));

@@ -1531,16 +1531,28 @@ async function handleNixle(env, ctx) {
           let n = 0;
           while ((m = re.exec(html)) !== null && n < 8) {
             const when = m[1].trim();
+            // Only keep recent Wire items (hours/days/weeks). Drop months/years history.
+            if (/year/i.test(when) || /month/i.test(when)) continue;
+            if (/\d+\s*weeks?/i.test(when)) {
+              const wm = when.match(/(\d+)\s*weeks?/i);
+              if (wm && Number(wm[1]) > 2) continue; // > 2 weeks
+            }
             let headline = m[2]
               .replace(/<[^>]+>/g, ' ')
+              .replace(/&nbsp;/gi, ' ')
+              .replace(/&raquo;/gi, '')
+              .replace(/&laquo;/gi, '')
+              .replace(/&amp;/gi, '&')
+              .replace(/&quot;/gi, '"')
+              .replace(/&#\d+;/g, ' ')
               .replace(/\s+/g, ' ')
               .replace(/More\s*»?\s*$/i, '')
+              .replace(/More\s*$/i, '')
               .trim();
             if (!headline || headline.length < 4) continue;
             const key = ag.slug + '|' + headline.slice(0, 60);
             if (seen.has(key)) continue;
             seen.add(key);
-            if (/\d+\s+years?\s+ago/i.test(when)) continue;
             n++;
             const cat = classifyAlertTitle(headline);
             const coords = nixleZipCentroid(zip || (ag.zips && ag.zips[0]));

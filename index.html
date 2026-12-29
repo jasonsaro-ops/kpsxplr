@@ -506,6 +506,41 @@
     color: var(--text-mid);
     letter-spacing: 0.5px;
   }
+  
+  .alerts-toolbar{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 6px 10px 8px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(0,0,0,0.15);
+  }
+  .alerts-tool{
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 90px;
+  }
+  .alerts-tool-wide{ flex: 2 1 140px; }
+  .alerts-tool span{
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+  }
+  .alerts-tool select{
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--panel);
+    color: var(--text-hi);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 4px 6px;
+    max-width: 100%;
+  }
+
   .alerts-list{
     flex: 1;
     min-height: 0;
@@ -1782,6 +1817,31 @@
         <div class="alerts-head">
           <div class="panel-label">Text Alerts</div>
           <div class="alerts-count" id="alerts-count">0</div>
+        </div>
+        <div class="alerts-toolbar">
+          <label class="alerts-tool">
+            <span>Sort</span>
+            <select id="alerts-sort">
+              <option value="date-desc" selected>Latest first</option>
+              <option value="date-asc">Oldest first</option>
+              <option value="agency">Agency A–Z</option>
+            </select>
+          </label>
+          <label class="alerts-tool">
+            <span>Age</span>
+            <select id="alerts-age">
+              <option value="7" selected>Last 7 days</option>
+              <option value="14">Last 14 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <label class="alerts-tool alerts-tool-wide">
+            <span>Agency</span>
+            <select id="alerts-agency">
+              <option value="all">All agencies</option>
+            </select>
+          </label>
         </div>
         <div class="alerts-list" id="alerts-list">
           <div class="alerts-empty">Loading alerts…</div>
