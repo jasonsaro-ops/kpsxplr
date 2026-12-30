@@ -408,6 +408,21 @@
   .oos-list.oos-scrolling{
     overflow: hidden;
   }
+  .oos-item-btn{
+    display: block;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    padding: 8px 10px;
+    color: inherit;
+    font: inherit;
+  }
+  .oos-item-btn:hover{
+    background: rgba(247, 37, 133, 0.12);
+  }
   .oos-item{
     background: var(--panel);
     border: 1px solid var(--line-soft);
@@ -554,13 +569,36 @@
     text-align: left;
     background: transparent;
     border: 0;
+    border-left: 3px solid var(--text-dim);
     border-bottom: 1px solid rgba(255,255,255,0.04);
-    padding: 8px 10px;
+    padding: 8px 10px 8px 9px;
     cursor: pointer;
     color: var(--text-hi);
     font-family: var(--font-body);
-    transition: background 0.12s;
+    transition: background 0.12s, border-color 0.12s;
   }
+  /* Category / severity edge colors */
+  .alert-row.cat-fire{ border-left-color: var(--fire); }
+  .alert-row.cat-ems{ border-left-color: var(--ems); }
+  .alert-row.cat-traffic,
+  .alert-row.cat-road511,
+  .alert-row.cat-turnpike,
+  .alert-row.cat-waze,
+  .alert-row.cat-winter,
+  .alert-row.cat-planned{ border-left-color: #9b5de5; }
+  .alert-row.cat-outage{ border-left-color: #ffbe0b; }
+  .alert-row.cat-train{ border-left-color: #c77dff; }
+  .alert-row.cat-pema,
+  .alert-row.cat-ipaws{ border-left-color: #f72585; }
+  .alert-row.cat-nixle{ border-left-color: #00bbf9; }
+  .alert-row.cat-other{ border-left-color: var(--other, #8899aa); }
+  /* Severity overrides when present (IPAWS / NWS) */
+  .alert-row.sev-extreme{ border-left-color: #ff1744; box-shadow: inset 3px 0 0 #ff1744; }
+  .alert-row.sev-severe{ border-left-color: #ff6d00; }
+  .alert-row.sev-moderate{ border-left-color: #ffbe0b; }
+  .alert-row.sev-minor{ border-left-color: #00c853; }
+  .alert-row.sev-unknown{ /* keep category color */ }
+
   .alert-row:hover, .alert-row:focus{
     background: var(--panel-raise);
     outline: none;
@@ -653,6 +691,7 @@
   .alert-modal{
     background: var(--panel-raise);
     border: 1px solid var(--line);
+    border-left: 4px solid var(--text-dim);
     border-radius: 10px;
     box-shadow: 0 20px 60px rgba(0,0,0,0.55);
     max-width: min(560px, 96vw);
@@ -662,6 +701,23 @@
     flex-direction: column;
     overflow: hidden;
   }
+  .alert-modal.cat-fire{ border-left-color: var(--fire); }
+  .alert-modal.cat-ems{ border-left-color: var(--ems); }
+  .alert-modal.cat-traffic,
+  .alert-modal.cat-road511,
+  .alert-modal.cat-waze,
+  .alert-modal.cat-turnpike,
+  .alert-modal.cat-winter,
+  .alert-modal.cat-planned{ border-left-color: #9b5de5; }
+  .alert-modal.cat-outage{ border-left-color: #ffbe0b; }
+  .alert-modal.cat-pema,
+  .alert-modal.cat-ipaws{ border-left-color: #f72585; }
+  .alert-modal.cat-nixle{ border-left-color: #00bbf9; }
+  .alert-modal.cat-train{ border-left-color: #c77dff; }
+  .alert-modal.sev-extreme{ border-left-color: #ff1744; }
+  .alert-modal.sev-severe{ border-left-color: #ff6d00; }
+  .alert-modal.sev-moderate{ border-left-color: #ffbe0b; }
+  .alert-modal.sev-minor{ border-left-color: #00c853; }
   .alert-modal-head{
     display: flex;
     align-items: flex-start;
@@ -1359,7 +1415,22 @@
       max-height: 48px;
       overflow-y: auto;
     }
-    .oos-item{ padding: 2px 5px; }
+    .oos-item-btn{
+    display: block;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    padding: 8px 10px;
+    color: inherit;
+    font: inherit;
+  }
+  .oos-item-btn:hover{
+    background: rgba(247, 37, 133, 0.12);
+  }
+  .oos-item{ padding: 2px 5px; }
     .oos-item .oos-unit{ font-size: 9px; }
     .oos-item .oos-detail{ display:none; }
 

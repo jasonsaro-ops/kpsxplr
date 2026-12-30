@@ -1620,14 +1620,43 @@ async function refreshOos() {
     if (!res.ok) throw new Error('pema ' + res.status);
     const data = await res.json();
     const events = data.significantEvents || [];
-    state.oosUnits = events.map(function (ev) {
+    state.oosUnits = events.map(function (ev, idx) {
+      const id = String(ev.id || ('pema-panel-' + idx));
       return {
         unit: ev.title || 'PEMA',
         status: String(ev.countyName || ev.county || '').toUpperCase(),
         detail: [ev.date, (ev.narrative || '').slice(0, 140)].filter(Boolean).join(' · '),
         _pema: true,
-        id: ev.id
+        id: id,
+        title: ev.title || 'PEMA',
+        narrative: ev.narrative || '',
+        date: ev.date || '',
+        countyName: ev.countyName || ev.county || '',
+        lat: ev.lat != null ? ev.lat : null,
+        lon: ev.lon != null ? ev.lon : null
       };
+    });
+    // Mirror into incidents so openAlertModal can find them
+    const existing = new Set((state.incidents || []).map((x) => String(x.id)));
+    state.oosUnits.forEach(function (u) {
+      if (existing.has(String(u.id))) return;
+      state.incidents.push({
+        id: u.id,
+        type: u.title,
+        nature: u.title,
+        description: u.narrative || u.detail || '',
+        address: u.countyName || '',
+        municipality: u.countyName || '',
+        county: '',
+        dispatched: u.date || '',
+        cat: 'pema',
+        source: 'pema',
+        agency: 'PEMA',
+        lat: u.lat,
+        lon: u.lon,
+        _pema: true,
+        _sortKey: relativeOrDateToMs(u.date) || parseEmbeddedDateMs(u.date) || parseEmbeddedDateMs(u.title) || Date.now()
+      });
     });
     state.pemaMeta = {
       reportDate: data.reportDate,
@@ -1750,10 +1779,10 @@ function renderOosList() {
   }
 
   const items = state.oosUnits.map((u) => `
-    <div class="oos-item">
+    <button type="button" class="oos-item oos-item-btn" data-pema-id="${escapeHtml(String(u.id))}" title="Open full PEMA event">
       <div class="oos-unit">${escapeHtml(u.unit)}${u.status ? ` <span class="oos-status">${escapeHtml(u.status)}</span>` : ''}</div>
       ${u.detail ? `<div class="oos-detail">${escapeHtml(u.detail)}</div>` : ''}
-    </div>
+    </button>
   `).join('');
 
   // Half-monitor (≤960px): horizontal marquee strip under the map.
@@ -1769,6 +1798,17 @@ function renderOosList() {
     list.innerHTML = items;
     list.classList.remove('oos-scrolling');
   }
+  list.querySelectorAll('.oos-item-btn[data-pema-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = btn.getAttribute('data-pema-id');
+      if (!id) return;
+      try { openAlertModal(id); } catch (err) {
+        console.warn('[kpsxplr] PEMA modal', err);
+      }
+    });
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -2351,31 +2391,58 @@ function normalizeNixle(geojson) {
   }).filter((x) => x && x.type);
 }
 
+function parseEmbeddedDateMs(text) {
+  const s = String(text || '');
+  let m = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
+  if (m) {
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    const d = new Date(y, Number(m[1]) - 1, Number(m[2]));
+    if (!isNaN(d.getTime())) return d.getTime();
+  }
+  m = s.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})\b/i
+  );
+  if (m) {
+    const d = new Date(m[1] + ' ' + m[2] + ', ' + m[3]);
+    if (!isNaN(d.getTime())) return d.getTime();
+  }
+  return 0;
+}
+
 function normalizeCountyAlerts(geojson) {
   const features = (geojson && geojson.features) || [];
+  const maxAge = 30 * 864e5;
   return features.map((f, i) => {
     const p = f.properties || {};
     const coords = f.geometry && f.geometry.coordinates;
     let lon = null, lat = null;
     if (coords) { lon = coords[0]; lat = coords[1]; }
     if (lat == null || lon == null) return null;
+    let title = cleanAlertText(String(p.eventType || 'COUNTY ALERT')).replace(/\s*Read On\.?\.?\.?\s*$/i, '').trim();
+    if (!title) return null;
     const cat = p.category || 'other';
+    const sent = p.sent || '';
+    let sortKey = relativeOrDateToMs(sent) || parseEmbeddedDateMs(title) || parseEmbeddedDateMs(p.address || '');
+    // Drop historical Alert Center posts
+    if (sortKey && Date.now() - sortKey > maxAge) return null;
     return {
       id: p.eventID ? String(p.eventID) : `alert-${i}`,
       incidentno: '',
-      type: String(p.eventType || 'COUNTY ALERT').slice(0, 100),
-      address: p.address || p.eventType || '',
+      type: title.slice(0, 100),
+      address: cleanAlertText(p.address || title).slice(0, 160),
       municipality: p.municipality || p.countyName || '',
       station: '',
-      dispatched: '',
+      dispatched: sent || (sortKey ? new Date(sortKey).toISOString() : ''),
       description: p.description || '',
       cat: cat === 'other' ? 'traffic' : cat,
       lat, lon,
       county: p.county || null,
       source: 'alertcenter',
+      agency: (p.countyName || p.municipality || 'Alert Center') + ' Alert Center',
       url: p.url || '',
       _approx: !!p._approx,
-      _sortKey: Date.now()
+      _sortKey: sortKey || 0
     };
   }).filter(Boolean);
 }
@@ -3048,7 +3115,10 @@ function cleanAlertText(s) {
 }
 
 function alertSortKey(inc) {
-  const t = alertAgeMs(inc);
+  let t = alertAgeMs(inc);
+  if (!t && inc) {
+    t = parseEmbeddedDateMs(inc.type || '') || parseEmbeddedDateMs(inc.address || '') || parseEmbeddedDateMs(inc.description || '');
+  }
   return t || 0;
 }
 
@@ -3130,15 +3200,30 @@ function renderAlertsList() {
     list = list.filter((i) => i.cat === state.activeFilter);
   }
 
-  // Age filter (default 7 days) — uses absolute or relative times
+  // Age filter (default 7 days) — absolute, relative, or date embedded in title
   const ageDays = Number(state.alertsAgeDays);
   if (ageDays && ageDays > 0) {
     const cutoff = Date.now() - ageDays * 864e5;
     list = list.filter((i) => {
       const t = alertSortKey(i);
-      // Unknown age: keep only non-nixle (live CAD often lacks parseable time)
-      if (!t) return i.cat !== 'nixle' && i.source !== 'nixle';
+      const src = String(i.source || '');
+      // Alert Center / Nixle / PEMA must be dated and recent
+      if (src === 'alertcenter' || src === 'nixle' || i.cat === 'nixle' || i.cat === 'pema' || i._pema) {
+        if (!t) return false;
+        return t >= cutoff;
+      }
+      // Live CAD without timestamp: keep
+      if (!t) return true;
       return t >= cutoff;
+    });
+  } else {
+    // Even on "All", hard-drop Alert Center items older than 1 year
+    const hard = Date.now() - 365 * 864e5;
+    list = list.filter((i) => {
+      if (i.source !== 'alertcenter' && i.source !== 'nixle') return true;
+      const t = alertSortKey(i);
+      if (!t) return i.source !== 'alertcenter';
+      return t >= hard;
     });
   }
 
@@ -3185,8 +3270,10 @@ function renderAlertsList() {
         const src = escapeHtml(String(inc.source || inc.cat || '').toUpperCase());
         const when = escapeHtml(formatAlertWhen(inc));
         const active = selected && String(selected) === String(inc.id) ? ' active' : '';
+        const sev = String(inc.severity || '').toLowerCase();
+        const sevCls = sev && ['extreme','severe','moderate','minor'].includes(sev) ? ` sev-${sev}` : '';
         return (
-          `<button type="button" class="alert-row${active}" data-alert-id="${escapeHtml(String(inc.id))}">` +
+          `<button type="button" class="alert-row cat-${cat}${sevCls}${active}" data-alert-id="${escapeHtml(String(inc.id))}">` +
           `<div class="ar-top"><span class="ar-cat ${cat}">${cat}</span>` +
           (when ? `<span class="ar-time">${when}</span>` : '') +
           `</div>` +
@@ -3252,6 +3339,17 @@ function openAlertModal(id) {
   if (!backdrop || !titleEl || !metaEl || !bodyEl || !actionsEl) return;
 
   titleEl.textContent = inc.type || inc.nature || 'Alert';
+  // Category / severity edge on the floating panel
+  const modalPanel = backdrop.querySelector('.alert-modal');
+  if (modalPanel) {
+    modalPanel.className = 'alert-modal';
+    const c = String(inc.cat || 'other').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (c) modalPanel.classList.add('cat-' + c);
+    const sev = String(inc.severity || '').toLowerCase();
+    if (['extreme', 'severe', 'moderate', 'minor'].includes(sev)) {
+      modalPanel.classList.add('sev-' + sev);
+    }
+  }
   const metaBits = [];
   if (inc.cat) metaBits.push(`<span>CAT ${escapeHtml(String(inc.cat).toUpperCase())}</span>`);
   if (inc.source) metaBits.push(`<span>SRC ${escapeHtml(String(inc.source).toUpperCase())}</span>`);

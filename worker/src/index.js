@@ -1308,6 +1308,27 @@ function countyCentroidFromFips(fips) {
 }
 
 
+
+/** Pull a calendar date from Alert Center titles like "Meeting - 9/8/2025". */
+function parseAlertCenterDate(text) {
+  const s = String(text || '');
+  let m = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
+  if (m) {
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    const d = new Date(y, Number(m[1]) - 1, Number(m[2]));
+    if (!isNaN(d.getTime())) return d.getTime();
+  }
+  m = s.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})\b/i
+  );
+  if (m) {
+    const d = new Date(`${m[1]} ${m[2]}, ${m[3]}`);
+    if (!isNaN(d.getTime())) return d.getTime();
+  }
+  return null;
+}
+
 /** CivicPlus Alert Center HTML → normalized incidents at county centroid */
 async function scrapeAlertCenter(feed) {
   const url = feed.list || feed.page;
@@ -1343,11 +1364,19 @@ async function scrapeAlertCenter(feed) {
     if (seen.has(key)) continue;
     seen.add(key);
 
+    // Strip "Read On..." tails and require recent dates when present
+    title = title.replace(/\s*Read On\.?\.?\.?\s*$/i, '').trim();
+    if (/^Read On/i.test(title)) continue;
+    const ts = parseAlertCenterDate(title);
+    // Drop clearly historical posts (older than 30 days). Keep undated (may be live notices).
+    if (ts != null && Date.now() - ts > 30 * 864e5) continue;
+    // Future dates more than 1 year out → skip junk
+    if (ts != null && ts - Date.now() > 366 * 864e5) continue;
+
     const cat = classifyAlertTitle(title);
     const bias = feed.geocodeBias || {};
     const lon = bias.lon != null ? bias.lon : (COUNTY_CENTROIDS[feed.id] || [null, null])[0];
     const lat = bias.lat != null ? bias.lat : (COUNTY_CENTROIDS[feed.id] || [null, null])[1];
-    // slight jitter so stacked alerts separate on map
     const j = (items.length % 7) * 0.004;
     items.push({
       eventID: `${feed.id}-alert-${aid}`.slice(0, 120),
@@ -1358,6 +1387,7 @@ async function scrapeAlertCenter(feed) {
       county: feed.id,
       address: title.slice(0, 160),
       description: `County Alert Center · ${feed.name}`,
+      sent: ts != null ? new Date(ts).toISOString() : '',
       lat: lat != null ? lat + j * 0.5 : null,
       lon: lon != null ? lon + j : null,
       source: 'alertcenter',
